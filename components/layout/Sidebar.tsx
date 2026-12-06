@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useState, useRef } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import {
-  LayoutGrid, Calendar, Layers2, Settings, User as UserIcon, Contact,
+  LayoutGrid, Calendar, Layers2, Settings, User as UserIcon,
   LogOut, ChevronLeft, ChevronRight, BarChart2,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -39,7 +39,6 @@ export function Sidebar({ user, collapsed, onToggle }: SidebarProps) {
     { href: '/dashboard', label: 'Dashboard', icon: LayoutGrid },
     { href: '/board', label: 'Project Board', icon: Layers2 },
     { href: '/calendar', label: 'Calendar', icon: Calendar },
-    ...(canAccessSettings(user) ? [{ href: '/portal-admin', label: 'Creator portals', icon: Contact }] : []),
     ...(canAccessAnalytics(user) ? [{ href: '/analytics', label: 'Analytics', icon: BarChart2 }] : []),
   ]
 

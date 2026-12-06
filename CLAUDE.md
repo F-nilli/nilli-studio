@@ -93,7 +93,7 @@ Dashboard, board, calendar and episode detail use `useLiveRefresh`: coalesced ta
 2. **Slack** — per-user webhook in profile, sent via `lib/slack.ts` (Block Kit)
 3. **Web Push** — VAPID keys, `lib/push.ts`, `/api/push/`
 
-Cron jobs (Vercel, `vercel.json`): `/api/task-notifications-check` runs daily 9:00 UTC (due-today + overdue notices, no overdue notice for Client Action tasks; `review_reminder` to approvers after 24h in review; `client_wait_reminder` to the Client Action assignee after 3 days, then every 3 days; each toggleable in Settings → Notifications). `/api/overdue-check` also exists (older overlapping checker + unlock safety net) and can be added to `vercel.json` if wanted. Both refuse to run unless `CRON_SECRET` is set and presented as a Bearer token. Day boundaries ("due today") are computed in the workspace timezone: `workspace_settings.timezone`, falling back to the `WORKSPACE_TIMEZONE` env var, then UTC.
+Cron jobs (Vercel, `vercel.json`; the creator portal and its QuickBooks sync were removed in Dec 2026): `/api/task-notifications-check` runs daily 9:00 UTC (due-today + overdue notices, no overdue notice for Client Action tasks; `review_reminder` to approvers after 24h in review; `client_wait_reminder` to the Client Action assignee after 3 days, then every 3 days; each toggleable in Settings → Notifications). `/api/overdue-check` also exists (older overlapping checker + unlock safety net) and can be added to `vercel.json` if wanted. Both refuse to run unless `CRON_SECRET` is set and presented as a Bearer token. Day boundaries ("due today") are computed in the workspace timezone: `workspace_settings.timezone`, falling back to the `WORKSPACE_TIMEZONE` env var, then UTC.
 
 ## External API
 
@@ -105,10 +105,6 @@ Read-only API for external developers, versioned under `app/api/v1/`:
 Auth is via API key: `Authorization: Bearer nilli_live_...`, validated by `lib/apiKeys.ts` against `api_keys.key_hash`. No write endpoints exist. Internal-only fields (notes, footage URLs, approver IDs, dep IDs, etc.) are deliberately excluded from responses — only update the field allowlist in `app/api/v1/episodes/route.ts` and `[id]/route.ts` if a field is genuinely safe for external consumption.
 
 Admins manage keys from Settings → Notifications → API Keys, backed by `app/api/admin/api-keys/` (`GET`/`POST`) and `app/api/admin/api-keys/[id]/` (`DELETE`, soft-revoke via `revoked_at`).
-
-## Creator portal foundation
-
-`/portal-admin` and `/api/portal/admin/*` require active admin/ops. `/api/portal/me` and invoice PDFs verify a bearer token against a separate creator Supabase Auth project and enforce an explicit client mapping. Never register creators in the staff auth project. Apply `supabase/migration_creator_portal.sql`; configuration and activation gates are documented in `PORTAL_SETUP.md`. The static separate-origin invoice UI is `public/creator-portal/live.html`; its public config points to app.nillistudio.com. Deploy public/creator-portal as a separate static Vercel project at portal.nillistudio.com; root index.html and live.html share the Creator/Brand entrance. Brand is coming soon. See PORTAL_LAUNCH.md. QBO OAuth/webhooks and the daily reconciliation cron are read-only integrations. No invitations or payments are sent. All new tables/functions are service-role-only.
 
 ## Key Files
 
@@ -141,26 +137,10 @@ WORKSPACE_TIMEZONE   # optional fallback; canonical value is workspace_settings.
 
 Keep this file under 200 lines. When making significant changes to this codebase — new routes, new tables, new notification channels, new clients/templates, role changes, or new environment variables — update the relevant section of this file. Remove outdated entries rather than appending.
 
-Portal QBO connections/accounts/tickets are scoped to an HMAC of environment and expected company; use lib/portal/core qboScope(). Run migration_portal_scoped_connections.sql before this version. Legacy NULL-scope rows are quarantined. Never roll back to unscoped account readers after activation. Disconnect must stop sync before revocation and retain pending credentials on failure.
-
-Historical invoice uploads use service-only portal_manual_invoices and private portal-invoice-archive storage. Downloads verify account ownership before 60-second signed URLs; never expose storage paths to creators. QBO reconciliation never touches manual records. Apply migration_portal_manual_invoices.sql before deployment.
-
-Manual billing now supports PDF/JPEG/PNG and attachment replacement. Apply migration_portal_manual_attachments.sql. QBO customer IDs are optional; manual-only accounts use the existing configured scope and can be enabled without a live QBO connection.
-
-Portal identities are in portal_clients (separate from production clients/template groups). portal_accounts.client_id now references portal_clients; preserve account IDs and use the explicit portal_clients relationship for creator reads. Apply migration_portal_clients.sql before code deployment. Template associations use production client ID + normalized template name; never infer by label. Archive via portal_set_client_active disables access; restore does not enable it. Creator production reads use a service-only allowlisted view joined through stable episode origins and current template associations. Apply migration_portal_production.sql before the production/library code. Apply migration_portal_completion_sync.sql after the original production migration. Per Francis, the production archive (archived/published_at) is authoritative for Library membership, including manual completion and automatic all-tasks completion. Restoring a project removes it from Library. No independent publication checkbox. Frame.io links are added explicitly, never extracted from internal notes or footage URLs. Creator and preview requests use the same creator() account checks.
-
 ## Standing UX standard
 
-Read `UX_STANDARD.md` for every new build or UX/UI change. Francis's baseline includes skeletons, subtle purposeful motion, local save feedback, stable drafts and accessible uploads. Consult the four saved references proactively; reuse `WorkflowMotion` and respect reduced motion. Portal panel drafts remain mounted across tab/collapse changes; no extra polling is required.
+Read `UX_STANDARD.md` for every new build or UX/UI change. Francis's baseline includes skeletons, subtle purposeful motion, local save feedback, stable drafts and accessible uploads. Consult the four saved references proactively; reuse `WorkflowMotion` and respect reduced motion. 
 
-Creator home/production refresh every 60 seconds; library/invoices/package every five minutes, only while visible and online. Focus/online recovery is deduplicated for 15 seconds. Package reads reuse a five-minute session-local cache cleared on signout; explicit refresh bypasses it. Unchanged responses preserve markup; errors retain last loaded content. Admin project status refresh runs every 60 seconds only in the expanded Production tab, preserves link drafts and deduplicates focus/initial loads.
-
-Creator dashboard/settings: apply migration_portal_dashboard.sql before release. Staff-only package summaries live in portal_client_packages. episodes.release_timezone records the scheduler device zone on create/release edit; legacy release times fall back to workspace timezone in the read-only portal view. Task deadline calculations are unchanged. Creator preferences/profile use separate auth user metadata (never authorization); secure email/password updates require current-password sign-in and are blocked in staff preview. Currency rates are shared via Next Data Cache for three hours; original invoice currencies remain authoritative. Analytics stay disconnected until a real channel integration exists.
-
-## Sponsorship opportunities
-
-See `SPONSORSHIPS.md`. Apply `migration_portal_sponsorships.sql` before activation. Creator `/api/portal/sponsorships` writes require a real creator session; preview is read-only. Staff review/intake uses `/api/portal/admin/sponsorships`; only creators accept placements. All mutations use the service-only `portal_sponsor_mutate` RPC, serialized per creator to prevent overbooking. Approved share pages expose allowlisted public offer details through random tokens. Brand requests currently go by email to Nilli; announcement previews do not send email. No analytics connectors, automated mail delivery or conversion tracking are implemented by this release.
-
-Sponsorship launch is admin-only (Sept 28): active admin role required for staff API/screen; creator routes blocked and public offers disabled until explicit release. Nilli always owns Frame.io workspaces; future integration uses Nilli server-side credentials and client/project-scoped review links, never creator/brand API connections.
+`episodes.release_timezone` records the scheduler device zone on create and release-date edits.
 
 Compute policy: Realtime events coalesce within 500ms and server refreshes are limited to one per two seconds per tab. The 10-second deadline clock is browser-only. Board task queries join active, unarchived episodes to exclude historical tasks. No shared caching of authenticated client data.
