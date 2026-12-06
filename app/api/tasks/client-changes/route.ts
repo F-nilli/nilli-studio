@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { sendPushToUser } from '@/lib/push'
 import { buildRevisionBlocks, postToSlack } from '@/lib/slack'
 import { checkRateLimit } from '@/lib/rateLimit'
+import { MAX_REVISION_LINK, MAX_REVISION_NOTE, normalizeRevisionLink, stackRevisionOnBrief } from '@/lib/briefRevision'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -32,8 +33,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
   }
 
-  const { clientTaskId, depTaskIds, dueDate } = body as {
+  const { clientTaskId, depTaskIds, dueDate, reviewLink, instructions } = body as {
     clientTaskId?: unknown; depTaskIds?: unknown; dueDate?: unknown
+    reviewLink?: unknown; instructions?: unknown
   }
 
   if (typeof clientTaskId !== 'string' || !UUID_RE.test(clientTaskId)) {
@@ -47,6 +49,31 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid dueDate' }, { status: 400 })
   }
   const newDueDate = new Date(dueDate).toISOString()
+
+  // Optional: one review link (the client's Frame.io folder) shared by every
+  // reopened task, plus per-task instructions. Both are stacked on top of
+  // each reopened task's brief so the assignee sees them on their dashboard.
+  let link: string | null = null
+  if (reviewLink != null && reviewLink !== '') {
+    if (typeof reviewLink !== 'string' || reviewLink.length > MAX_REVISION_LINK) {
+      return NextResponse.json({ error: 'Invalid review link' }, { status: 400 })
+    }
+    link = normalizeRevisionLink(reviewLink)
+    if (!link) return NextResponse.json({ error: 'The review link must be a valid web address' }, { status: 400 })
+  }
+  const notesByTask: Record<string, string> = {}
+  if (instructions != null) {
+    if (typeof instructions !== 'object' || Array.isArray(instructions)) {
+      return NextResponse.json({ error: 'Invalid instructions' }, { status: 400 })
+    }
+    for (const [taskId, note] of Object.entries(instructions as Record<string, unknown>)) {
+      if (!(depTaskIds as string[]).includes(taskId)) continue
+      if (typeof note !== 'string' || note.length > MAX_REVISION_NOTE) {
+        return NextResponse.json({ error: 'Instructions are too long' }, { status: 400 })
+      }
+      if (note.trim()) notesByTask[taskId] = note.trim()
+    }
+  }
 
   const admin = createAdminClient()
 
@@ -97,7 +124,25 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Could not start revisions. Refresh and try again.' }, { status: 409 })
   }
   const updatedClientTask = round.clientTask
-  const reopenedTasks = round.reopenedTasks
+  let reopenedTasks = round.reopenedTasks as Array<{ id: string; brief?: string | null }>
+
+  // Stack the revision note on each reopened task's brief. The round itself
+  // already succeeded, so a brief write failure is reported, not rolled back.
+  const briefFailures: string[] = []
+  if (link || Object.keys(notesByTask).length > 0) {
+    const now = new Date()
+    reopenedTasks = await Promise.all(reopenedTasks.map(async t => {
+      const newBrief = stackRevisionOnBrief(t.brief, { kind: 'client', note: notesByTask[t.id], link, date: now })
+      if (newBrief === ((t.brief ?? '').trim() || null)) return t
+      const { error } = await admin.from('tasks').update({ brief: newBrief }).eq('id', t.id)
+      if (error) {
+        console.error('[client-changes] brief update failed:', error.message)
+        briefFailures.push(t.id)
+        return t
+      }
+      return { ...t, brief: newBrief }
+    }))
+  }
 
   // 3. Notify each affected assignee (in-app + push).
   const notifRows = validDeps
@@ -106,7 +151,9 @@ export async function POST(req: NextRequest) {
       user_id: dep.assignee_id!,
       type: 'task_revision',
       title: 'Client requested changes',
-      body: `"${dep.label}" was sent back — client requested revisions on "${clientTask.label}"`,
+      body: notesByTask[dep.id]
+        ? `"${dep.label}" was sent back for client revisions: ${notesByTask[dep.id]}`.slice(0, 480)
+        : `"${dep.label}" was sent back. Client requested revisions on "${clientTask.label}"`,
       task_id: dep.id,
       episode_id: clientTask.episode_id,
       read: false,
@@ -163,5 +210,6 @@ export async function POST(req: NextRequest) {
     ok: true,
     clientTask: updatedClientTask,
     reopenedTasks,
+    briefFailures,
   })
 }

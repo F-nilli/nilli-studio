@@ -16,6 +16,8 @@ import { TRACK_COLORS } from '@/lib/constants'
 import { sendNotification, markTaskNotificationsRead } from '@/lib/notifications'
 import { Spinner } from '@/components/ui/Spinner'
 import { TaskBriefEditor } from '@/components/tasks/TaskBriefEditor'
+import { ClientRevisionFields } from './ClientRevisionFields'
+import { saveRevisionNote } from '@/lib/revisionNoteClient'
 
 interface Props {
   task: Task
@@ -61,6 +63,9 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
   const [clientChangesTaskIds, setClientChangesTaskIds] = useState<string[]>([])
   const [clientChangesLoading, setClientChangesLoading] = useState(false)
   const [clientChangesError, setClientChangesError] = useState<string | null>(null)
+  const [briefWarning, setBriefWarning] = useState<string | null>(null)
+  const [clientChangesLink, setClientChangesLink] = useState('')
+  const [clientChangesNotes, setClientChangesNotes] = useState<Record<string, string>>({})
   // New due date applied to every reopened task. Prefilled suggestion:
   // 2 days from now at 09:00 local.
   const [clientChangesDate, setClientChangesDate] = useState(() => {
@@ -331,6 +336,8 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
           clientTaskId: task.id,
           depTaskIds: clientChangesTaskIds,
           dueDate: new Date(clientChangesDate).toISOString(),
+          reviewLink: clientChangesLink.trim() || null,
+          instructions: clientChangesNotes,
         }),
       })
       const data = await res.json()
@@ -344,6 +351,13 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
         onUpdate(reopened as Task)
       }
       if (data.clientTask) onUpdate(data.clientTask as Task)
+      if ((data.briefFailures ?? []).length > 0) {
+        // The round succeeded but a brief write didn't. Stay open so it's seen.
+        setBriefWarning('Sent back, but some briefs could not be updated. Please check them on the project page.')
+        setClientChangesLoading(false)
+        setClientChangesOpen(false)
+        return
+      }
     } catch (e) {
       console.error('[Client changes] failed:', e)
       setClientChangesError('Couldn’t send back for revisions — please try again.')
@@ -425,6 +439,13 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
       const { data, error } = await withSaveMotion(supabase.from('tasks').update({ status: 'revision', due_date: dueDateIso }).eq('id', task.id).select('*').single())
       if (error || !data) { console.error('[Task] revision failed:', error); onUpdate(originalTask); return }
 
+      // Keep the reason on the task (stacked on the brief), even when silent:
+      // silent skips notifications, not the record of what was asked.
+      let savedBrief: string | null | undefined
+      if (capturedSendBackNote.trim()) {
+        savedBrief = await saveRevisionNote(task.id, capturedSendBackNote)
+      }
+
       markTaskNotificationsRead(supabase, currentUser.id, task.id).catch(() => {})
       supabase.from('task_history').insert({ task_id: task.id, episode_id: task.episode_id, from_status: task.status, to_status: 'revision', changed_by: currentUser.id }).then(() => {})
       if (!silent) {
@@ -434,7 +455,7 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
           fetch('/api/slack/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'revision', episodeId: task.episode_id, taskLabel: task.label, assigneeName: assignee.name }) }).catch(() => {})
         }
       }
-      onUpdate(data as unknown as Task)
+      onUpdate({ ...(data as unknown as Task), ...(savedBrief !== undefined ? { brief: savedBrief } : {}) })
     }
 
     if (onPendingAction) {
@@ -636,6 +657,10 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
               </div>
             )}
 
+            {briefWarning && (
+              <p role="alert" className="text-xs text-[#ff6644] p-3 rounded-lg bg-[#ff3c00]/10 border border-[#ff3c00]/25">{briefWarning}</p>
+            )}
+
             {/* Client Requested Changes: pick which completed deps go back */}
             {canAction && isClientAction && clientChangesOpen && (
               <div className="p-4 bg-[#141414] rounded-lg space-y-3" style={{ border: '1px solid rgba(255,255,255,0.09)' }}>
@@ -662,6 +687,14 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
                     ))}
                   </div>
                 )}
+                <ClientRevisionFields
+                  selectedTasks={completedDeps.filter(dt => clientChangesTaskIds.includes(dt.id))}
+                  link={clientChangesLink}
+                  onLinkChange={setClientChangesLink}
+                  notes={clientChangesNotes}
+                  onNoteChange={(id, value) => setClientChangesNotes(prev => ({ ...prev, [id]: value }))}
+                  disabled={clientChangesLoading}
+                />
                 <div>
                   <p className="text-xs font-semibold text-[#888] mb-1.5">New due date for the reopened tasks</p>
                   <DateHourPicker

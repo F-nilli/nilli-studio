@@ -31,6 +31,8 @@ export interface EpisodeTaskInput {
   note: string | null
   // Deliverable count from the template (defaults to 1 in the DB).
   quantity?: number
+  // Optional per-task brief written in the New Project form.
+  brief?: string | null
 }
 
 export interface CreateEpisodeInput {
@@ -107,6 +109,7 @@ export async function createEpisodeWithTasks(
       dep_task_ids: depDbIds,
       requires_approval: t.requiresApproval,
       approver_id: t.approverId,
+      brief: t.brief?.trim() || null,
     }
   })
 

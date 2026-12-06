@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
 
   const {
     clientId, guestName, releaseDate, releaseTime, footageUrl, notes,
-    templateName, dueDateOverrides, customTasks, browserTimezone,
+    templateName, dueDateOverrides, customTasks, browserTimezone, briefs,
   } = body as {
     clientId?: string
     guestName?: string
@@ -58,6 +58,23 @@ export async function POST(req: NextRequest) {
     dueDateOverrides?: Record<string, string> // seqId → datetime-local wall clock
     customTasks?: CustomTaskPayload[]
     browserTimezone?: string
+    briefs?: Record<string, string> // template seq_id / custom tmpId → brief
+  }
+
+  // Optional per-task briefs from the New Project form.
+  const briefBySeq: Record<number, string> = {}
+  if (briefs != null) {
+    if (typeof briefs !== 'object' || Array.isArray(briefs)) {
+      return NextResponse.json({ error: 'Invalid briefs' }, { status: 400 })
+    }
+    for (const [k, v] of Object.entries(briefs)) {
+      const seq = Number(k)
+      if (!Number.isInteger(seq)) continue
+      if (typeof v !== 'string' || v.length > 10000) {
+        return NextResponse.json({ error: 'A task brief is too long (max 10,000 characters)' }, { status: 400 })
+      }
+      if (v.trim()) briefBySeq[seq] = v.trim()
+    }
   }
 
   // ── Scalar validation ──────────────────────────────────────────────────────
@@ -228,7 +245,7 @@ export async function POST(req: NextRequest) {
     notes: notes || null,
     templateName,
     createdBy: user.id,
-    tasks,
+    tasks: tasks.map(t => ({ ...t, brief: briefBySeq[t.seqId] ?? null })),
   })
 
   if (!result.ok) {

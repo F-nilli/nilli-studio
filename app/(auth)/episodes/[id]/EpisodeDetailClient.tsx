@@ -25,6 +25,9 @@ import { format, startOfToday, differenceInDays } from 'date-fns'
 import { Spinner } from '@/components/ui/Spinner'
 import { ReassignDropdown } from '@/components/tasks/ReassignDropdown'
 import { TaskBriefEditor } from '@/components/tasks/TaskBriefEditor'
+import { ClientRevisionFields } from '@/components/tasks/ClientRevisionFields'
+import { saveRevisionNote } from '@/lib/revisionNoteClient'
+import { BriefPreview } from '@/components/tasks/BriefPreview'
 
 interface TaskComment { count: number; latest: string }
 
@@ -1157,6 +1160,8 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
   const isClientAction = task.track === 'Client Action'
   const [clientChangesOpen, setClientChangesOpen] = useState(false)
   const [clientChangesTaskIds, setClientChangesTaskIds] = useState<string[]>([])
+  const [clientChangesLink, setClientChangesLink] = useState('')
+  const [clientChangesNotes, setClientChangesNotes] = useState<Record<string, string>>({})
   // New due date applied to every reopened task. Prefilled suggestion:
   // 2 days from now at 09:00 local.
   const [clientChangesDate, setClientChangesDate] = useState(() => {
@@ -1518,8 +1523,21 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
         .select('*')
         .single())
 
+      if (!data) {
+        // The write failed: put the card back the way it was instead of
+        // leaving it showing a status that never saved.
+        onTaskUpdate(capturedTask)
+        onReassignToast(`Couldn't send back "${capturedTask.label}". Please try again.`)
+        return
+      }
       if (data) {
-        onTaskUpdate(data as unknown as Task)
+        let updatedTask = data as unknown as Task
+        // Keep the reason on the task (stacked on the brief), even when silent.
+        if (capturedReason.trim()) {
+          const savedBrief = await saveRevisionNote(capturedTask.id, capturedReason)
+          if (savedBrief !== undefined) updatedTask = { ...updatedTask, brief: savedBrief }
+        }
+        onTaskUpdate(updatedTask)
         markTaskNotificationsRead(supabase, currentUser.id, capturedTask.id).catch(() => {})
         supabase.from('task_history').insert({ task_id: capturedTask.id, episode_id: capturedTask.episode_id, from_status: capturedTask.status, to_status: 'revision', changed_by: currentUser.id }).then(() => {})
         if (!silent) {
@@ -1556,6 +1574,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
   async function handleClientChanges() {
     if (clientChangesTaskIds.length === 0 || actionLoading) return
     setActionLoading(true)
+    let briefWriteFailed = false
 
     // Server-side route does everything as one operation: reopen the chosen
     // deps with the new due date, re-lock this task, history, notifications,
@@ -1569,6 +1588,8 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
           clientTaskId: task.id,
           depTaskIds: clientChangesTaskIds,
           dueDate: new Date(clientChangesDate).toISOString(),
+          reviewLink: clientChangesLink.trim() || null,
+          instructions: clientChangesNotes,
         }),
       })
       const data = await res.json()
@@ -1582,6 +1603,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
         onTaskUpdate(reopened as Task)
       }
       if (data.clientTask) onTaskUpdate(data.clientTask as Task)
+      briefWriteFailed = (data.briefFailures ?? []).length > 0
     } catch (e) {
       console.error('[Client changes] failed:', e)
       setActionError('Couldn’t send back for revisions — please try again.')
@@ -1591,8 +1613,12 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
 
     setClientChangesOpen(false)
     setClientChangesTaskIds([])
+    setClientChangesLink('')
+    setClientChangesNotes({})
     setActionLoading(false)
-    onReassignToast('Sent back for client revisions')
+    onReassignToast(briefWriteFailed
+      ? 'Sent back, but some briefs could not be updated. Please check them.'
+      : 'Sent back for client revisions')
   }
 
   const commentCount = taskComment?.count ?? 0
@@ -1723,6 +1749,11 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
             )}
             {overdue && <AlertCircle className="w-3 h-3 text-[#ff3c00] shrink-0" />}
           </div>
+        )}
+
+        {/* Brief on the row itself (the editor stays in the expand panel) */}
+        {task.brief && !isExpanded && (
+          <BriefPreview brief={task.brief} lines={2} className="mt-2 ml-[22px]" />
         )}
       </div>
 
@@ -1885,6 +1916,14 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
               ))}
             </div>
           )}
+          <ClientRevisionFields
+            selectedTasks={depTasks.filter(dt => clientChangesTaskIds.includes(dt.id))}
+            link={clientChangesLink}
+            onLinkChange={setClientChangesLink}
+            notes={clientChangesNotes}
+            onNoteChange={(id, value) => setClientChangesNotes(prev => ({ ...prev, [id]: value }))}
+            disabled={actionLoading}
+          />
           <div>
             <p className="text-xs font-semibold text-[#888] mb-1.5">New due date for the reopened tasks</p>
             <DateHourPicker
