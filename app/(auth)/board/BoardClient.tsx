@@ -14,6 +14,7 @@ import { cn, isOverdue, formatDate } from '@/lib/utils'
 import { differenceInDays, differenceInHours, format, startOfToday } from 'date-fns'
 import { createClient } from '@/lib/supabase/client'
 import { NewEpisodeModal } from '@/components/layout/NewEpisodeModal'
+import { RushBadge } from '@/components/ui/RushBadge'
 
 interface Props {
   currentUser: User
@@ -666,6 +667,7 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
                     <div className="flex items-center gap-2 mb-1.5">
                       <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dotColor}`} />
                       <span className="text-base text-[#888] font-medium">{ep.client_label}</span>
+                      {ep.rush_factor != null && <RushBadge />}
                     </div>
                     <h3 className="font-bold text-white text-[22px] truncate">{ep.guest_name}</h3>
                   </div>

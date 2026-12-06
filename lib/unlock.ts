@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sendPushToUser } from './push'
 import { wallTimeInTzToUTC } from './utils'
+import { applyDeadlineFloor, scheduledDueMs } from './rushSchedule'
 
 // ── The one and only server-side unlock implementation ───────────────────────
 // Unlock logic used to exist in THREE places that could drift apart:
@@ -38,7 +39,7 @@ export async function unlockReadyTasks(
 ): Promise<UnlockResult> {
   const { data: episode } = await supabase
     .from('episodes')
-    .select('id, guest_name, client_label, release_date, release_time, archived')
+    .select('id, guest_name, client_label, release_date, release_time, archived, rush_factor')
     .eq('id', episodeId)
     .single()
   if (!episode) return { unlocked: 0, unlockedTaskIds: [] }
@@ -69,18 +70,32 @@ export async function unlockReadyTasks(
     .limit(1)
   const tz = (settingsRows?.[0] as { timezone?: string } | undefined)?.timezone || 'UTC'
 
-  const releaseTime = episode.release_time || '09:00'
+  const releaseTime = (episode.release_time || '09:00').slice(0, 5)
+  const releaseAtMs = episode.release_date
+    ? wallTimeInTzToUTC(episode.release_date, releaseTime, tz).getTime()
+    : NaN
+  const rushFactor = episode.rush_factor == null ? null : Number(episode.rush_factor)
+  const nowMs = Date.now()
   const unlockedIds: string[] = []
 
   for (const t of toUnlock) {
     // Compute the due date at unlock time when the task doesn't have one yet
-    // and carries a due_days offset from its template.
+    // and carries a due_days offset from its template (compressed for rush
+    // projects), then make sure it never starts already overdue.
     let dueDate = t.due_date
-    if (!dueDate && t.due_days !== null && episode.release_date) {
-      const release = new Date(`${episode.release_date}T${releaseTime}:00Z`)
-      release.setUTCDate(release.getUTCDate() - t.due_days)
-      const dateStr = release.toISOString().slice(0, 10)
-      dueDate = wallTimeInTzToUTC(dateStr, releaseTime, tz).toISOString()
+    const computed = !dueDate && t.due_days !== null && Number.isFinite(releaseAtMs)
+    if (computed) {
+      if (rushFactor === null) {
+        const release = new Date(`${episode.release_date}T${releaseTime}:00Z`)
+        release.setUTCDate(release.getUTCDate() - t.due_days!)
+        const dateStr = release.toISOString().slice(0, 10)
+        dueDate = wallTimeInTzToUTC(dateStr, releaseTime, tz).toISOString()
+      } else {
+        dueDate = new Date(scheduledDueMs(releaseAtMs, t.due_days!, rushFactor)).toISOString()
+      }
+    }
+    if (dueDate && Number.isFinite(releaseAtMs)) {
+      dueDate = new Date(applyDeadlineFloor(new Date(dueDate).getTime(), releaseAtMs, nowMs, computed)).toISOString()
     }
 
     const { error } = await supabase

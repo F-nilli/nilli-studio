@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { addDays, parseISO, format, subDays } from 'date-fns'
 import { createEpisodeWithTasks, resolveApproverId } from '@/lib/episodeCreate'
+import { applyDeadlineFloor, computeRushFactor, maxDueDays, scheduledDueMs } from '@/lib/rushSchedule'
 import { wallTimeInTzToUTC } from '@/lib/utils'
 
 export async function POST(req: NextRequest) {
@@ -91,12 +92,18 @@ export async function POST(req: NextRequest) {
       'yyyy-MM-dd'
     )
 
-    // Due date for starting (dep-free) tasks: release − due_days at 09:00
-    // workspace time. Locked tasks get theirs computed when they unlock.
+    // Release at 09:00 workspace time (spawned projects carry no release
+    // time). Rush pipelines get their offsets compressed, and no starting
+    // task begins already overdue (lib/rushSchedule.ts).
+    const nowMs = Date.now()
+    const releaseAtMs = wallTimeInTzToUTC(newReleaseDate, '09:00', tz).getTime()
+    const rushFactor = computeRushFactor(releaseAtMs, nowMs, maxDueDays(pipelineTemplates))
     const spawnDueDate = (dueDays: number | null): string | null => {
       if (dueDays === null) return null
-      const d = subDays(parseISO(newReleaseDate), dueDays)
-      return wallTimeInTzToUTC(format(d, 'yyyy-MM-dd'), '09:00', tz).toISOString()
+      const ms = rushFactor === null
+        ? wallTimeInTzToUTC(format(subDays(parseISO(newReleaseDate), dueDays), 'yyyy-MM-dd'), '09:00', tz).getTime()
+        : scheduledDueMs(releaseAtMs, dueDays, rushFactor)
+      return new Date(applyDeadlineFloor(ms, releaseAtMs, nowMs, true)).toISOString()
     }
 
     // Create episode + tasks atomically via the shared creator (dep wiring
@@ -113,6 +120,7 @@ export async function POST(req: NextRequest) {
       templateName: trigger.template_name,
       sourceEpisodeId: episodeId,
       createdBy: episode.created_by,
+      rushFactor,
       tasks: pipelineTemplates.map((t: { seq_id: number; label: string; assignee_id: string | null; track: string; dep_seq_ids: number[]; requires_approval: boolean; approver_id: string | null; due_days: number | null; note: string | null }) => ({
         seqId: t.seq_id,
         label: t.label,
