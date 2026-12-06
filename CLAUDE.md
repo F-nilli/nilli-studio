@@ -71,6 +71,10 @@ clear the bypass marker and retain normal approver routing. Apply
 `supabase/migration_client_revision_rounds.sql` before deploying this code.
 Existing stuck tasks are not automatically reclassified.
 
+## Task briefs
+
+Per-task `tasks.brief` is the main instruction channel (shown on the assignee's dashboard card, queued cards, approver review cards and project task rows via `BriefPreview`). Revision asks are stacked on top of the brief as labelled plain-text blocks (`lib/briefRevision.ts`): Client Requested Changes accepts an optional review link + per-task instructions (`/api/tasks/client-changes`), and an internal Send Back reason is stored by the service-role `/api/tasks/revision-note` route (approvers can be members, whose `brief` column is frozen by the guard). Briefs can also be written per task in the New Project form (`briefs` map on `/api/episodes/create`). No Slack alerts for briefs, by Francis's choice.
+
 ## Workflow motion
 
 Presentation primitives live in `components/motion/WorkflowMotion.tsx`. Motion uses 180–220 ms transitions and respects reduced motion. `withSaveMotion` observes existing save results without changing writes, errors, callbacks or undo timing. Save feedback persists outside task modals. Resize and badge effects do not replay on unchanged data refreshes.

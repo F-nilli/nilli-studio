@@ -19,6 +19,7 @@ import { markTaskNotificationsRead, sendNotification } from '@/lib/notifications
 import { TRACK_COLORS } from '@/lib/constants'
 import { TaskModal } from '@/components/tasks/TaskModal'
 import { renderBriefBody } from '@/components/tasks/TaskBriefEditor'
+import { BriefPreview } from '@/components/tasks/BriefPreview'
 import { ReassignDropdown } from '@/components/tasks/ReassignDropdown'
 import { InfoIcon } from '@/components/ui/InfoIcon'
 import { createClient } from '@/lib/supabase/client'
@@ -1200,10 +1201,10 @@ function LockedTaskCard({ task, onClick }: { task: Task & { episode: Episode }; 
   return (
     <div
       onClick={onClick}
-      className="w-full text-left rounded-lg p-4 opacity-50 hover:opacity-70 transition-opacity cursor-pointer"
+      className="group/locked w-full text-left rounded-lg p-4 cursor-pointer"
       style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.09)' }}
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-3 opacity-50 group-hover/locked:opacity-70 transition-opacity">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: trackColor }} />
@@ -1237,6 +1238,8 @@ function LockedTaskCard({ task, onClick }: { task: Task & { episode: Episode }; 
           )}
         </div>
       </div>
+      {/* Brief is readable while queued, so the editor can prepare ahead */}
+      {task.brief && <BriefPreview brief={task.brief} lines={2} className="mt-3" />}
     </div>
   )
 }
@@ -1307,6 +1310,8 @@ function ReviewTaskCard({ task, onClick, showAssignee = false }: {
           </span>
         </div>
       </div>
+      {/* The approver checks the work against the same brief the editor had */}
+      {task.brief && <BriefPreview brief={task.brief} lines={2} className="mt-3" />}
     </div>
   )
 }

@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/client'
 import type { User, Client, DbTaskTemplate, Track } from '@/lib/types'
 import { cn, roundToHour, getCurrentTimezoneAbbr } from '@/lib/utils'
 import { DateHourPicker } from '@/components/ui/DateHourPicker'
+import { TaskBriefInputs } from '@/components/tasks/TaskBriefInputs'
 import { subDays, format } from 'date-fns'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -84,6 +85,8 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [taskDueDates, setTaskDueDates] = useState<Record<number, string>>({})
+  // Optional briefs, keyed by template seq_id or custom tmpId.
+  const [taskBriefs, setTaskBriefs] = useState<Record<number, string>>({})
   const [selectedTemplateName, setSelectedTemplateName] = useState('Default')
   const [manuallyAdjusted, setManuallyAdjusted] = useState<Set<number>>(new Set())
   const [cascadeShifts, setCascadeShifts] = useState<Record<number, number>>({})
@@ -242,6 +245,13 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
           dueDateOverrides: isCustom ? {} : taskDueDates,
           customTasks: isCustom ? customTasks : undefined,
           browserTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          briefs: Object.fromEntries(
+            Object.entries(taskBriefs).filter(([k, v]) =>
+              v.trim() && (isCustom
+                ? customTasks.some(t => t.tmpId === Number(k))
+                : clientTemplates.some(t => t.seq_id === Number(k)))
+            )
+          ),
         }),
       })
       const json = await res.json().catch(() => ({}))
@@ -498,6 +508,18 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
                       })}
                     </div>
                   </div>
+                )}
+
+                {/* Optional per-task briefs, shown on each assignee's dashboard */}
+                {(isCustom ? customTasks.length > 0 : clientTemplates.length > 0) && (
+                  <TaskBriefInputs
+                    tasks={isCustom
+                      ? customTasks.map(t => ({ key: t.tmpId, label: t.label.trim() || 'Untitled task', assigneeName: allUsers.find(u => u.id === t.assignee_id)?.name }))
+                      : clientTemplates.map(t => ({ key: t.seq_id, label: t.label, assigneeName: allUsers.find(u => u.id === t.assignee_id)?.name }))}
+                    briefs={taskBriefs}
+                    onChange={(key, value) => setTaskBriefs(prev => ({ ...prev, [key]: value }))}
+                    disabled={submitting}
+                  />
                 )}
 
                 {/* Custom mode — task builder */}

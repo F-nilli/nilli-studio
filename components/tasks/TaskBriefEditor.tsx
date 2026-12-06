@@ -4,10 +4,11 @@ import { withSaveMotion } from '@/lib/saveMotion'
 
 import { ResizeMotion } from '@/components/motion/WorkflowMotion'
 
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { Link as LinkIcon, X } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import type { User } from '@/lib/types'
+import { REVISION_HEADER_RE } from '@/lib/briefRevision'
 
 // ─── Renderer ──────────────────────────────────────────────────────────────────
 // Parses markdown-style links [text](url) and bare URLs into <a> tags.
@@ -17,6 +18,18 @@ export function renderBriefBody(text: string): React.ReactNode {
   const regex = /(\[([^\]]+)\]\((https?:\/\/[^)]+)\))|(https?:\/\/[^\s<>"]+)/g
   const lines = text.split('\n')
   return lines.map((line, li) => {
+    // Revision header line, e.g. "[Client revision · Dec 6]" — shown as a
+    // small heading so the newest ask stands out above the original brief.
+    if (REVISION_HEADER_RE.test(line.trim())) {
+      return (
+        <span key={`rev-${li}`}>
+          <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#ff7a4d] bg-[#ff3c00]/10 border border-[#ff3c00]/25 rounded px-1.5 py-0.5">
+            {line.trim().slice(1, -1)}
+          </span>
+          {li < lines.length - 1 ? '\n' : ''}
+        </span>
+      )
+    }
     const parts: React.ReactNode[] = []
     let lastIndex = 0
     let match: RegExpExecArray | null
@@ -82,6 +95,14 @@ function TaskBriefEditorContent({
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  // Pick up briefs changed elsewhere (e.g. a revision note stacked on top by
+  // Send Back / Client Requested Changes) without clobbering an open draft.
+  useEffect(() => {
+    if (!editing) setBrief(initialBrief || '')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialBrief])
 
   // Link toolbar state
   const [toolbarVisible, setToolbarVisible] = useState(false)
@@ -95,16 +116,26 @@ function TaskBriefEditorContent({
 
   async function handleSave() {
     setSaving(true)
+    setSaveError(null)
     const newBrief = brief.trim() || null
-    await withSaveMotion(supabase.from('tasks').update({ brief: newBrief }).eq('id', taskId))
+    const previousBrief = (initialBrief ?? '').trim() || null
+    const { error } = await withSaveMotion(supabase.from('tasks').update({ brief: newBrief }).eq('id', taskId))
+    if (error) {
+      // Keep the editor open with the draft intact so nothing typed is lost.
+      console.error('[Brief] save failed:', error)
+      setSaving(false)
+      setSaveError('Could not save the brief. Check your connection and try again.')
+      return
+    }
 
     // Notify the assignee when someone else adds or updates the brief
-    if (newBrief && assigneeId && assigneeId !== currentUser.id) {
+    if (newBrief && newBrief !== previousBrief && assigneeId && assigneeId !== currentUser.id) {
+      const isUpdate = Boolean(previousBrief)
       await supabase.from('notifications').insert({
         user_id: assigneeId,
         type: 'task_brief_added',
-        title: 'Brief added to your task',
-        body: `${currentUser.name} added a brief — check your dashboard`,
+        title: isUpdate ? 'Brief updated on your task' : 'Brief added to your task',
+        body: `${currentUser.name} ${isUpdate ? 'updated the' : 'added a'} brief. Check your dashboard`,
         task_id: taskId,
         episode_id: episodeId,
         read: false,
@@ -229,9 +260,12 @@ function TaskBriefEditorContent({
           onBlur={e => { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.12)' }}
         />
 
+        {saveError && (
+          <p role="alert" className="text-xs text-[#ff6b4a]">{saveError}</p>
+        )}
         <div className="flex items-center justify-end gap-2">
           <button
-            onClick={() => { setBrief(initialBrief || ''); setEditing(false) }}
+            onClick={() => { setBrief(initialBrief || ''); setSaveError(null); setEditing(false) }}
             className="px-3 py-1.5 text-sm text-[#888] hover:text-white transition-colors"
           >
             Cancel
