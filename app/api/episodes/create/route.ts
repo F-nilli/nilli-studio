@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createEpisodeWithTasks, resolveApproverId, type EpisodeTaskInput } from '@/lib/episodeCreate'
+import { applyDeadlineFloor, computeRushFactor, maxDueDays, scheduledDueMs } from '@/lib/rushSchedule'
 import { wallTimeInTzToUTC } from '@/lib/utils'
 
 // POST /api/episodes/create — server-side, all-or-nothing project creation.
@@ -124,6 +125,11 @@ export async function POST(req: NextRequest) {
   }
 
   let tasks: EpisodeTaskInput[]
+  let rushFactor: number | null = null
+  const nowMs = Date.now()
+  // Release instant as entered (browser timezone; 09:00 when no time given,
+  // matching the unlock trigger's default).
+  const releaseAtMs = wallTimeInTzToUTC(releaseDate, releaseTime ?? '09:00', tz).getTime()
 
   if (templateName === 'custom') {
     // ── Custom pipeline: explicit task list ──────────────────────────────────
@@ -217,22 +223,49 @@ export async function POST(req: NextRequest) {
       if (iso) overrideISO[seqId] = iso
     }
 
-    tasks = templates.map(t => ({
-      seqId: t.seq_id,
-      label: t.label,
-      assigneeId: t.assignee_id && validUserIds.has(t.assignee_id) ? t.assignee_id : user.id,
-      track: t.track,
-      depSeqIds: t.dep_seq_ids ?? [],
-      requiresApproval: Boolean(t.requires_approval),
-      approverId: t.requires_approval ? resolveApproverId(t.approver_id, users) : null,
+    // Rush project: less time before release than the template needs.
+    // Offsets are compressed by this factor (here for starting tasks, and by
+    // the unlock trigger for the rest). The form previews the same dates.
+    rushFactor = computeRushFactor(releaseAtMs, nowMs, maxDueDays(templates))
+
+    tasks = templates.map(t => {
+      const isStarting = (t.dep_seq_ids ?? []).length === 0
       // Only starting tasks carry a due date at creation; locked tasks get
-      // theirs computed at unlock time from dueDays.
-      dueDate: (t.dep_seq_ids ?? []).length === 0 ? (overrideISO[t.seq_id] ?? null) : null,
-      dueDays: t.due_days ?? null,
-      note: t.note || null,
-      quantity: t.quantity ?? 1,
-    }))
+      // theirs computed at unlock time from dueDays. The form normally sends
+      // the starting dates; fall back to the template offset if it didn't.
+      let dueDate: string | null = null
+      if (isStarting) {
+        if (overrideISO[t.seq_id]) {
+          dueDate = overrideISO[t.seq_id]
+        } else if (t.due_days != null) {
+          const ms = scheduledDueMs(releaseAtMs, t.due_days, rushFactor)
+          dueDate = new Date(applyDeadlineFloor(ms, releaseAtMs, nowMs, true)).toISOString()
+        }
+      }
+      return {
+        seqId: t.seq_id,
+        label: t.label,
+        assigneeId: t.assignee_id && validUserIds.has(t.assignee_id) ? t.assignee_id : user.id,
+        track: t.track,
+        depSeqIds: t.dep_seq_ids ?? [],
+        requiresApproval: Boolean(t.requires_approval),
+        approverId: t.requires_approval ? resolveApproverId(t.approver_id, users) : null,
+        dueDate,
+        dueDays: t.due_days ?? null,
+        note: t.note || null,
+        quantity: t.quantity ?? 1,
+      }
+    })
   }
+
+  // No task starts already overdue: a starting deadline that is in the past
+  // gets the minimum working window (capped at release).
+  tasks = tasks.map(t => {
+    if (t.depSeqIds.length > 0 || !t.dueDate) return t
+    const ms = new Date(t.dueDate).getTime()
+    const floored = applyDeadlineFloor(ms, releaseAtMs, nowMs, false)
+    return floored === ms ? t : { ...t, dueDate: new Date(floored).toISOString() }
+  })
 
   const result = await createEpisodeWithTasks(admin, {
     clientKey: client.key,
@@ -246,6 +279,7 @@ export async function POST(req: NextRequest) {
     templateName,
     createdBy: user.id,
     tasks: tasks.map(t => ({ ...t, brief: briefBySeq[t.seqId] ?? null })),
+    rushFactor,
   })
 
   if (!result.ok) {

@@ -28,6 +28,7 @@ import { TaskBriefEditor } from '@/components/tasks/TaskBriefEditor'
 import { ClientRevisionFields } from '@/components/tasks/ClientRevisionFields'
 import { saveRevisionNote } from '@/lib/revisionNoteClient'
 import { BriefPreview } from '@/components/tasks/BriefPreview'
+import { RushBadge } from '@/components/ui/RushBadge'
 
 interface TaskComment { count: number; latest: string }
 
@@ -507,6 +508,7 @@ export function EpisodeDetailClient({ currentUser, episode, initialTasks, taskCo
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[13px] text-[#888] font-medium">{episode.client_label}</span>
+              {episode.rush_factor != null && <RushBadge />}
               <span className="text-[#444]">·</span>
               <span className={cn('text-[13px] font-medium',
                 daysUntil < 0 ? 'text-[#ff3c00]' : daysUntil < 3 ? 'text-yellow-500' : 'text-[#888]'

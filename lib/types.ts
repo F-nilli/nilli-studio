@@ -66,6 +66,8 @@ export interface Episode {
   delivered_by: string | null
   auto_completed: boolean
   delivered_task_snapshot: Record<string, { status: string; label: string; assignee_id: string }> | null
+  // Set when the project was created with less time than its template needs.
+  rush_factor?: number | null
   // Joined
   source?: { id: string; guest_name: string; template_name: string | null }
 }

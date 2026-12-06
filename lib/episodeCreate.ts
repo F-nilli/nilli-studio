@@ -50,6 +50,8 @@ export interface CreateEpisodeInput {
   tasks: EpisodeTaskInput[]
   // Notify starting-task assignees (inbox + push). Default true.
   notify?: boolean
+  // Set for rush projects (see lib/rushSchedule.ts). Null = normal schedule.
+  rushFactor?: number | null
 }
 
 export type CreateEpisodeResult =
@@ -75,6 +77,7 @@ export async function createEpisodeWithTasks(
       template_name: input.templateName,
       created_by: input.createdBy,
       ...(input.sourceEpisodeId ? { source_episode_id: input.sourceEpisodeId } : {}),
+      ...(input.rushFactor != null ? { rush_factor: input.rushFactor } : {}),
     })
     .select()
     .single()

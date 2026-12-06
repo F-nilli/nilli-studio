@@ -7,7 +7,8 @@ import type { User, Client, DbTaskTemplate, Track } from '@/lib/types'
 import { cn, roundToHour, getCurrentTimezoneAbbr } from '@/lib/utils'
 import { DateHourPicker } from '@/components/ui/DateHourPicker'
 import { TaskBriefInputs } from '@/components/tasks/TaskBriefInputs'
-import { subDays, format } from 'date-fns'
+import { subDays, format, parseISO } from 'date-fns'
+import { applyDeadlineFloor, computeRushFactor, maxDueDays, scheduledDueMs, RUSH_MIN_WINDOW_HOURS } from '@/lib/rushSchedule'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -28,18 +29,39 @@ function getDownstreamSeqIds(seqId: number, templates: DbTaskTemplate[]): number
   return result
 }
 
-function calcDueDates(releaseDate: string, templates: DbTaskTemplate[]): Record<number, string> {
-  if (!releaseDate || templates.length === 0) return {}
+const HOUR_MS = 60 * 60 * 1000
+
+// Template dates for this release. On a rush project (less time than the
+// template needs) offsets are compressed and every date gets the minimum
+// working window, exactly like the server and the unlock trigger
+// (lib/rushSchedule.ts). Dates snap to whole hours for the hour picker.
+function calcSchedule(releaseDate: string, templates: DbTaskTemplate[], nowMs: number): {
+  dates: Record<number, string>
+  rushFactor: number | null
+} {
+  if (!releaseDate || templates.length === 0) return { dates: {}, rushFactor: null }
   const release = new Date(releaseDate)
-  const releaseHour = release.getHours()
-  const result: Record<number, string> = {}
+  const releaseMs = release.getTime()
+  const rushFactor = computeRushFactor(releaseMs, nowMs, maxDueDays(templates))
+  const dates: Record<number, string> = {}
   for (const t of templates) {
     const days = t.due_days ?? 0
-    const d = subDays(release, days)
-    d.setHours(releaseHour, 0, 0, 0)
-    result[t.seq_id] = format(d, "yyyy-MM-dd'T'HH:mm")
+    let d: Date
+    if (rushFactor === null) {
+      d = subDays(release, days)
+      d.setHours(release.getHours(), 0, 0, 0)
+    } else {
+      d = new Date(Math.floor(scheduledDueMs(releaseMs, days, rushFactor) / HOUR_MS) * HOUR_MS)
+    }
+    const floored = applyDeadlineFloor(d.getTime(), releaseMs, nowMs, true)
+    if (floored !== d.getTime()) {
+      // Round up so the window is never shorter than the minimum, but never
+      // past the release itself.
+      d = new Date(Math.min(Math.ceil(floored / HOUR_MS) * HOUR_MS, Math.max(floored, releaseMs)))
+    }
+    dates[t.seq_id] = format(d, "yyyy-MM-dd'T'HH:mm")
   }
-  return result
+  return { dates, rushFactor }
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -85,6 +107,10 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [taskDueDates, setTaskDueDates] = useState<Record<number, string>>({})
+  // Planned date for every template task (preview only; locked tasks get
+  // theirs at unlock) and the rush factor when the timeline is compressed.
+  const [scheduleDates, setScheduleDates] = useState<Record<number, string>>({})
+  const [rushFactor, setRushFactor] = useState<number | null>(null)
   // Optional briefs, keyed by template seq_id or custom tmpId.
   const [taskBriefs, setTaskBriefs] = useState<Record<number, string>>({})
   const [selectedTemplateName, setSelectedTemplateName] = useState('Default')
@@ -136,8 +162,11 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
   const unlockedTemplates = clientTemplates.filter(t => t.dep_seq_ids.length === 0)
 
   useEffect(() => {
-    if (!releaseDate || clientTemplates.length === 0) { setTaskDueDates({}); return }
-    setTaskDueDates(calcDueDates(releaseDate, clientTemplates))
+    if (!releaseDate || clientTemplates.length === 0) { setTaskDueDates({}); setScheduleDates({}); setRushFactor(null); return }
+    const schedule = calcSchedule(releaseDate, clientTemplates, Date.now())
+    setTaskDueDates(schedule.dates)
+    setScheduleDates(schedule.dates)
+    setRushFactor(schedule.rushFactor)
     setManuallyAdjusted(new Set())
     setCascadeShifts({})
   }, [releaseDate, clientId, selectedTemplateName])
@@ -465,11 +494,30 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
                   )}
                 </div>
 
+                {/* Rush project notice */}
+                {!isCustom && releaseDate && rushFactor !== null && (
+                  <div
+                    role="status"
+                    className="rounded-lg px-3 py-2.5 text-[13px] leading-relaxed"
+                    style={{ background: 'rgba(255,60,0,0.08)', border: '1px solid rgba(255,60,0,0.3)' }}
+                  >
+                    <p className="font-semibold text-[#ff7a4d] flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider bg-[#ff3c00] text-white rounded px-1.5 py-0.5">Rush</span>
+                      Tighter timeline than this template needs
+                    </p>
+                    <p className="text-[#bbb] mt-1">
+                      This template normally runs about {maxDueDays(clientTemplates) + 1} days before release. Every deadline has been compressed to fit,
+                      in the same order, and each task gets at least {RUSH_MIN_WINDOW_HOURS} hours once it starts (never past the release).
+                      Review the dates below.
+                    </p>
+                  </div>
+                )}
+
                 {/* Template mode — starting task due dates */}
                 {!isCustom && releaseDate && unlockedTemplates.length > 0 && (
                   <div>
                     <p className="text-[13px] font-medium text-[#ccc] mb-1">Starting task due dates</p>
-                    <p className="text-xs text-[#555] mb-2">Auto-calculated from release date. Adjust if this episode needs a faster turnaround.</p>
+                    <p className="text-xs text-[#555] mb-2">{rushFactor !== null ? 'Compressed to fit the release. Adjust if needed.' : 'Auto-calculated from release date. Adjust if this episode needs a faster turnaround.'}</p>
                     <div className="space-y-2">
                       {unlockedTemplates.map(t => {
                         const assignee = allUsers.find(u => u.id === t.assignee_id)
@@ -502,6 +550,11 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
                           <div key={t.seq_id} className="flex items-center gap-2 text-sm text-[#888] rounded-md px-3 py-1.5" style={{ background: '#1e1e1e' }}>
                             <span className="text-[#555] text-xs w-5 shrink-0">{t.seq_id}.</span>
                             <span className="flex-1 truncate">{t.label}</span>
+                            {scheduleDates[t.seq_id] && (
+                              <span className={cn('text-xs tabular-nums shrink-0', rushFactor !== null ? 'text-[#ff7a4d]' : 'text-[#555]')} title="Planned deadline">
+                                {format(parseISO(scheduleDates[t.seq_id]), 'MMM d, h a')}
+                              </span>
+                            )}
                             <span className="text-xs text-[#666] shrink-0">{assignee?.name || '—'}</span>
                           </div>
                         )
