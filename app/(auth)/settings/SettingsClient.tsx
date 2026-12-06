@@ -1866,7 +1866,9 @@ function SortableTaskRow({ task, idx, allTasks, allUsers, onUpdate, onRemove }: 
 
 const TASK_NOTIF_TYPES = [
   { key: 'deadline_reminder', label: 'Deadline reminder', description: 'Notify the assignee when a task is due today' },
-  { key: 'overdue', label: 'Overdue alert', description: 'Notify the assignee and all admins when a task deadline has passed' },
+  { key: 'overdue', label: 'Overdue alert', description: 'Notify the assignee and all admins when a task deadline has passed (not for tasks waiting on the client)' },
+  { key: 'review_nudge', label: 'Review reminder', description: 'Remind the approver when a task has waited in review for more than a day' },
+  { key: 'client_wait', label: 'Client follow-up', description: 'Remind the Client Action assignee when the client has had a project for 3+ days, then every 3 days' },
 ] as const
 
 const SLACK_NOTIF_TYPES = [

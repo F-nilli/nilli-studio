@@ -26,6 +26,10 @@ const TASK_NOTIF_TYPES: NotificationType[] = [
   'task_approved',
   'task_revision',
   'task_overdue',
+  'task_deadline_reminder',
+  'task_brief_added',
+  'review_reminder',
+  'client_wait_reminder',
 ]
 
 const PLACEHOLDERS = [

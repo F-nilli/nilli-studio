@@ -14,12 +14,13 @@ import { differenceInDays, differenceInHours, format, startOfToday } from 'date-
 import { Task, Episode, User, TaskStatus, UserQuota } from '@/lib/types'
 import { StatusBadge, VersionBadge } from '@/components/ui/Badge'
 import { Avatar } from '@/components/ui/Avatar'
-import { cn, formatDate, isOverdue, STATUS_LABELS, parseDate } from '@/lib/utils'
+import { cn, formatDate, isOverdue, parseDate } from '@/lib/utils'
 import { markTaskNotificationsRead, sendNotification } from '@/lib/notifications'
 import { TRACK_COLORS } from '@/lib/constants'
 import { TaskModal } from '@/components/tasks/TaskModal'
 import { renderBriefBody } from '@/components/tasks/TaskBriefEditor'
 import { BriefPreview } from '@/components/tasks/BriefPreview'
+import { groupByUrgency } from '@/lib/taskUrgency'
 import { ReassignDropdown } from '@/components/tasks/ReassignDropdown'
 import { InfoIcon } from '@/components/ui/InfoIcon'
 import { createClient } from '@/lib/supabase/client'
@@ -282,10 +283,8 @@ function MemberDashboard({ currentUser, tasks, userQuotas, monthlyOutput, onTask
   const lockedTasks = tasks.filter(t => t.status === 'locked')
   const myQuotas = userQuotas.filter(q => q.user_id === currentUser.id)
   const overdueCount = activeTasks.filter(t => isOverdue(t.due_date, t.status)).length
-  const grouped = ACTIVE_STATUSES.reduce<Record<TaskStatus, (Task & { episode: Episode })[]>>(
-    (acc, s) => { acc[s] = activeTasks.filter(t => t.status === s); return acc },
-    {} as Record<TaskStatus, (Task & { episode: Episode })[]>
-  )
+  // Sorted by urgency: overdue first, then today, the next 7 days, later.
+  const urgencyGroups = groupByUrgency(activeTasks)
 
   const isEmpty = activeTasks.length === 0 && lockedTasks.length === 0
 
@@ -342,15 +341,13 @@ function MemberDashboard({ currentUser, tasks, userQuotas, monthlyOutput, onTask
             </div>
           )}
 
-          <div className="dashboard-scroll-column space-y-8 overflow-y-auto pr-2" style={{ maxHeight: '620px' }}>
-            {ACTIVE_STATUSES.map(status => {
-              const statusTasks = grouped[status]
-              if (!statusTasks || statusTasks.length === 0) return null
-              const hasOverdue = statusTasks.some(t => isOverdue(t.due_date, t.status))
+          <div className="space-y-8">
+            {urgencyGroups.map(group => {
+              const statusTasks = group.tasks
               return (
-                <div key={status} id={hasOverdue ? 'overdue-section' : undefined}>
+                <div key={group.key} id={group.key === 'overdue' ? 'overdue-section' : undefined} className="scroll-mt-20">
                   <div className="sticky top-0 z-[5] -mx-1 px-1 py-1 backdrop-blur-sm" style={{ background: 'rgba(13,13,13,0.85)' }}>
-                    <SectionLabel label={STATUS_LABELS[status]} count={statusTasks.length} />
+                    <SectionLabel label={group.label} count={statusTasks.length} />
                   </div>
                   <div className="space-y-2 mt-3">
                     {statusTasks.map(task => (
@@ -1005,20 +1002,17 @@ function MyTasksList({ tasks, currentUser, onTaskClick, onTaskUpdate, onReassign
   const nonClientTasks = tasks.filter(t => t.track !== 'Client Action')
   const activeTasks = nonClientTasks.filter(t => ACTIVE_STATUSES.includes(t.status as TaskStatus))
   const lockedTasks = nonClientTasks.filter(t => t.status === 'locked')
-  const grouped = ACTIVE_STATUSES.reduce<Record<TaskStatus, (Task & { episode: Episode })[]>>(
-    (acc, s) => { acc[s] = activeTasks.filter(t => t.status === s); return acc },
-    {} as Record<TaskStatus, (Task & { episode: Episode })[]>
-  )
+  // Sorted by urgency: overdue first, then today, the next 7 days, later.
+  const urgencyGroups = groupByUrgency(activeTasks)
 
   return (
     <div className="dashboard-scroll-column space-y-6 overflow-y-auto pr-2" style={{ maxHeight: '620px' }}>
-      {ACTIVE_STATUSES.map(status => {
-        const statusTasks = grouped[status]
-        if (!statusTasks || statusTasks.length === 0) return null
+      {urgencyGroups.map(group => {
+        const statusTasks = group.tasks
         return (
-          <div key={status}>
+          <div key={group.key}>
             <div className="sticky top-0 z-[5] -mx-1 px-1 py-1 backdrop-blur-sm" style={{ background: 'rgba(13,13,13,0.85)' }}>
-              <SectionLabel label={STATUS_LABELS[status]} count={statusTasks.length} />
+              <SectionLabel label={group.label} count={statusTasks.length} />
             </div>
             <div className="space-y-2 mt-3">
               {statusTasks.map(task => (
