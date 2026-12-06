@@ -153,6 +153,8 @@ export type NotificationType =
   | 'task_deadline_changed'
   | 'episode_delivered'
   | 'task_brief_added'
+  | 'review_reminder'
+  | 'client_wait_reminder'
 
 export interface Client {
   id: string

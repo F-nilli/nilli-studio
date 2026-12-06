@@ -93,7 +93,7 @@ Dashboard, board, calendar and episode detail use `useLiveRefresh`: coalesced ta
 2. **Slack** — per-user webhook in profile, sent via `lib/slack.ts` (Block Kit)
 3. **Web Push** — VAPID keys, `lib/push.ts`, `/api/push/`
 
-Cron jobs (Vercel, `vercel.json`): `/api/task-notifications-check` runs daily 9:00 UTC (due-today + overdue notices). `/api/overdue-check` also exists (older overlapping checker + unlock safety net) and can be added to `vercel.json` if wanted. Both refuse to run unless `CRON_SECRET` is set and presented as a Bearer token. Day boundaries ("due today") are computed in the workspace timezone: `workspace_settings.timezone`, falling back to the `WORKSPACE_TIMEZONE` env var, then UTC.
+Cron jobs (Vercel, `vercel.json`): `/api/task-notifications-check` runs daily 9:00 UTC (due-today + overdue notices, no overdue notice for Client Action tasks; `review_reminder` to approvers after 24h in review; `client_wait_reminder` to the Client Action assignee after 3 days, then every 3 days; each toggleable in Settings → Notifications). `/api/overdue-check` also exists (older overlapping checker + unlock safety net) and can be added to `vercel.json` if wanted. Both refuse to run unless `CRON_SECRET` is set and presented as a Bearer token. Day boundaries ("due today") are computed in the workspace timezone: `workspace_settings.timezone`, falling back to the `WORKSPACE_TIMEZONE` env var, then UTC.
 
 ## External API
 

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { sendPushToUser } from '@/lib/push'
 import { compareToWorkspaceToday, cronDedupSinceISO, isOverdue } from '@/lib/utils'
 
@@ -30,13 +30,15 @@ export async function GET(request: Request) {
     .select('task_notifications, timezone')
     .limit(1)
 
-  const settingsRow = settingsRows?.[0] as { task_notifications?: { deadline_reminder?: boolean; overdue?: boolean }; timezone?: string } | undefined
+  const settingsRow = settingsRows?.[0] as { task_notifications?: { deadline_reminder?: boolean; overdue?: boolean; review_nudge?: boolean; client_wait?: boolean }; timezone?: string } | undefined
   const taskNotifs = settingsRow?.task_notifications ?? { deadline_reminder: true, overdue: true }
   const reminderEnabled = taskNotifs.deadline_reminder !== false
   const overdueEnabled = taskNotifs.overdue !== false
+  const reviewNudgeEnabled = taskNotifs.review_nudge !== false
+  const clientWaitEnabled = taskNotifs.client_wait !== false
   const tz = settingsRow?.timezone || undefined
 
-  if (!reminderEnabled && !overdueEnabled) {
+  if (!reminderEnabled && !overdueEnabled && !reviewNudgeEnabled && !clientWaitEnabled) {
     return NextResponse.json({ skipped: true, reason: 'all notifications disabled' })
   }
 
@@ -58,10 +60,11 @@ export async function GET(request: Request) {
     .not('due_date', 'is', null)
     .not('status', 'in', '("approved","done","locked","in_review")')
 
-  if (!tasks) return NextResponse.json({ reminded: 0, overdue: 0 })
-
   let reminded = 0
   let overdueCount = 0
+  const nudges = await sendNudges(supabase, { reviewNudgeEnabled, clientWaitEnabled })
+
+  if (!tasks) return NextResponse.json({ reminded: 0, overdue: 0, ...nudges })
 
   for (const task of tasks) {
     if (!task.due_date || !task.assignee) continue
@@ -113,7 +116,9 @@ export async function GET(request: Request) {
     }
 
     // ── Overdue notification ────────────────────────────────────────────────
-    if (overdueEnabled && isPastDue) {
+    // Not for Client Action: the client holds those, and the client-wait
+    // follow-up below covers them instead.
+    if (overdueEnabled && isPastDue && task.track !== 'Client Action') {
       const { data: existingOverdue } = await supabase
         .from('notifications')
         .select('id')
@@ -167,5 +172,90 @@ export async function GET(request: Request) {
     }
   }
 
-  return NextResponse.json({ reminded, overdue: overdueCount })
+  return NextResponse.json({ reminded, overdue: overdueCount, ...nudges })
+}
+
+const HOUR_MS = 60 * 60 * 1000
+const REVIEW_STALE_HOURS = 24
+const CLIENT_WAIT_DAYS = 3
+
+// Daily nudges:
+// - review: the approver of a task that has sat in review for 24h+ (once a day)
+// - client wait: the assignee of a Client Action task the client has held for
+//   3+ days, then every 3 days
+async function sendNudges(
+  supabase: SupabaseClient,
+  opts: { reviewNudgeEnabled: boolean; clientWaitEnabled: boolean }
+): Promise<{ reviewNudges: number; clientNudges: number }> {
+  let reviewNudges = 0
+  let clientNudges = 0
+  const now = Date.now()
+
+  const alreadySent = async (taskId: string, type: string, sinceMs: number) => {
+    const { data } = await supabase
+      .from('notifications')
+      .select('id')
+      .eq('task_id', taskId)
+      .eq('type', type)
+      .gte('created_at', new Date(sinceMs).toISOString())
+      .limit(1)
+    return (data ?? []).length > 0
+  }
+  const deliver = async (row: { user_id: string; type: string; title: string; body: string; task_id: string; episode_id: string }) => {
+    const { error } = await supabase.from('notifications').insert({ ...row, read: false })
+    if (error) { console.error('[task-notifications-check] nudge insert failed:', error.message); return false }
+    await sendPushToUser(row.user_id, { title: row.title, body: row.body, url: `/episodes/${row.episode_id}`, tag: row.type }).catch(() => {})
+    return true
+  }
+
+  if (opts.reviewNudgeEnabled) {
+    const { data: reviews } = await supabase
+      .from('tasks')
+      .select('id, label, episode_id, approver_id, review_started_at, episode:episodes!inner(guest_name, client_label, archived)')
+      .eq('status', 'in_review')
+      .eq('requires_approval', true)
+      .not('approver_id', 'is', null)
+      .lt('review_started_at', new Date(now - REVIEW_STALE_HOURS * HOUR_MS).toISOString())
+      .eq('episode.archived', false)
+    for (const t of reviews ?? []) {
+      if (await alreadySent(t.id, 'review_reminder', now - 23 * HOUR_MS)) continue
+      const ep = t.episode as unknown as { guest_name: string; client_label: string }
+      const hours = Math.floor((now - new Date(t.review_started_at!).getTime()) / HOUR_MS)
+      const waited = hours >= 48 ? `${Math.floor(hours / 24)} days` : `${hours} hours`
+      if (await deliver({
+        user_id: t.approver_id!,
+        type: 'review_reminder',
+        title: 'Review waiting',
+        body: `"${t.label}" for ${ep.guest_name} / ${ep.client_label} has waited ${waited} for your review`,
+        task_id: t.id,
+        episode_id: t.episode_id,
+      })) reviewNudges++
+    }
+  }
+
+  if (opts.clientWaitEnabled) {
+    const { data: waits } = await supabase
+      .from('tasks')
+      .select('id, label, episode_id, assignee_id, updated_at, episode:episodes!inner(guest_name, client_label, archived)')
+      .eq('track', 'Client Action')
+      .in('status', ['in_progress', 'revision'])
+      .lt('updated_at', new Date(now - CLIENT_WAIT_DAYS * 24 * HOUR_MS).toISOString())
+      .eq('episode.archived', false)
+    for (const t of waits ?? []) {
+      if (!t.assignee_id) continue
+      if (await alreadySent(t.id, 'client_wait_reminder', now - (CLIENT_WAIT_DAYS * 24 - 1) * HOUR_MS)) continue
+      const ep = t.episode as unknown as { guest_name: string; client_label: string }
+      const days = Math.floor((now - new Date(t.updated_at).getTime()) / (24 * HOUR_MS))
+      if (await deliver({
+        user_id: t.assignee_id,
+        type: 'client_wait_reminder',
+        title: 'Waiting on client',
+        body: `${ep.client_label} has had "${t.label}" for ${ep.guest_name} for ${days} days. Time to follow up?`,
+        task_id: t.id,
+        episode_id: t.episode_id,
+      })) clientNudges++
+    }
+  }
+
+  return { reviewNudges, clientNudges }
 }

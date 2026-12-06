@@ -15,6 +15,9 @@ import { differenceInDays, differenceInHours, format, startOfToday } from 'date-
 import { createClient } from '@/lib/supabase/client'
 import { NewEpisodeModal } from '@/components/layout/NewEpisodeModal'
 import { RushBadge } from '@/components/ui/RushBadge'
+import { getProjectHolder } from '@/lib/projectHolder'
+
+const BOARD_FILTERS_KEY = 'nilli.board.filters.v1'
 
 interface Props {
   currentUser: User
@@ -107,6 +110,27 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
   const [filter, setFilter] = useState<'all' | 'active' | 'overdue' | 'archive'>('all')
   const [boardClientFilter, setBoardClientFilter] = useState('')
   const [boardAssigneeFilter, setBoardAssigneeFilter] = useState('')
+
+  // Remember the board filters between visits (per browser). Read after mount
+  // so the server render and the first client render match.
+  const filtersLoaded = useRef(false)
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(BOARD_FILTERS_KEY) ?? 'null')
+      if (saved && typeof saved === 'object') {
+        if (['all', 'active', 'overdue', 'archive'].includes(saved.filter)) setFilter(saved.filter)
+        if (typeof saved.client === 'string') setBoardClientFilter(saved.client)
+        if (typeof saved.assignee === 'string') setBoardAssigneeFilter(saved.assignee)
+      }
+    } catch {}
+    filtersLoaded.current = true
+  }, [])
+  useEffect(() => {
+    if (!filtersLoaded.current) return
+    try {
+      localStorage.setItem(BOARD_FILTERS_KEY, JSON.stringify({ filter, client: boardClientFilter, assignee: boardAssigneeFilter }))
+    } catch {}
+  }, [filter, boardClientFilter, boardAssigneeFilter])
   const [showNewEpisodeModal, setShowNewEpisodeModal] = useState(false)
   const [published, setPublished] = useState<Episode[]>(initialPublished)
   const [liveEpisodes, setLiveEpisodes] = useState<Episode[]>(episodes)
@@ -605,6 +629,7 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
         {filteredEpisodes.map(ep => {
           const stats = getEpisodeStats(ep.tasks)
           const activeAssignees = getActiveAssignees(ep.tasks, allUsers)
+          const holder = getProjectHolder(ep.tasks, allUsers)
           const dotColor = getStatusDot(ep.tasks)
           const activePipelineStage = stats.done === 0 ? getActivePipelineStage(ep.tasks) : null
           const releaseDay = new Date(ep.release_date + 'T00:00:00')
@@ -717,6 +742,22 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
                     <p className="text-xs text-[#666] mt-0.5">Queued</p>
                   </div>
                 </div>
+
+                {/* Who has it right now */}
+                {holder && (
+                  <p
+                    className={cn(
+                      'text-[13px] mb-3 truncate',
+                      holder.kind === 'client' ? 'text-[#e879f9]' : 'text-[#aaa]'
+                    )}
+                    title={holder.kind === 'client' ? holder.label : holder.text}
+                  >
+                    <span className="text-[#555]">Now: </span>
+                    {holder.kind === 'client'
+                      ? `Waiting on client${holder.days > 0 ? ` · ${holder.days} day${holder.days === 1 ? '' : 's'}` : ''}`
+                      : holder.text}
+                  </p>
+                )}
 
                 {/* Spawned-from badge — only on non-default spawned episodes */}
                 {ep.source_episode_id && ep.source?.guest_name && ep.template_name && ep.template_name !== 'Default' && (

@@ -4,7 +4,7 @@ import { useBatchedRefresh } from '@/lib/useBatchedRefresh'
 
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { X, Bell, CheckCircle, RotateCcw, Clock, LockOpen, Check } from 'lucide-react'
+import { X, Bell, CheckCircle, RotateCcw, Clock, LockOpen, Check, FileText } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn, formatRelativeTime } from '@/lib/utils'
 import type { User, Notification, NotificationType } from '@/lib/types'
@@ -20,6 +20,10 @@ const TASK_TYPES: NotificationType[] = [
   'task_approved',
   'task_revision',
   'task_overdue',
+  'task_deadline_reminder',
+  'task_brief_added',
+  'review_reminder',
+  'client_wait_reminder',
 ]
 
 function NotifIcon({ type }: { type: NotificationType }) {
@@ -28,6 +32,10 @@ function NotifIcon({ type }: { type: NotificationType }) {
   if (type === 'task_approved') return <CheckCircle className="w-4 h-4 text-green-400" />
   if (type === 'task_revision') return <RotateCcw className="w-4 h-4 text-red-400" />
   if (type === 'task_overdue') return <Clock className="w-4 h-4 text-red-400" />
+  if (type === 'task_deadline_reminder') return <Clock className="w-4 h-4 text-amber-400" />
+  if (type === 'task_brief_added') return <FileText className="w-4 h-4 text-[#f7931a]" />
+  if (type === 'review_reminder') return <Bell className="w-4 h-4 text-purple-400" />
+  if (type === 'client_wait_reminder') return <Clock className="w-4 h-4 text-[#e879f9]" />
   return <Bell className="w-4 h-4 text-[#888]" />
 }
 
