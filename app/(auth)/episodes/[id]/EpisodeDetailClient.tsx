@@ -1248,8 +1248,8 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
   }
 
   const actionLabel =
-    task.status === 'in_progress' ? (task.approver_id ? 'Submit for Review' : 'Mark Done') :
-    task.status === 'revision' ? (completionStatus(task) === 'done' ? 'Mark Done' : 'Resubmit') :
+    task.status === 'in_progress' ? (task.approver_id ? 'Submit for Review' : 'Mark Complete') :
+    task.status === 'revision' ? (completionStatus(task) === 'done' ? 'Mark Complete' : 'Resubmit') :
     ''
 
   const [actionError, setActionError] = useState<string | null>(null)
@@ -1842,7 +1842,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
                 {actionLoading
                   ? <span className="flex items-center justify-center gap-1.5"><Spinner />{
                       actionLabel === 'Submit for Review' ? 'Submitting…' :
-                      actionLabel === 'Mark Done' ? 'Saving…' :
+                      actionLabel === 'Mark Complete' ? 'Saving…' :
                       actionLabel === 'Resubmit' ? 'Submitting…' : 'Updating…'
                     }</span>
                   : actionLabel}

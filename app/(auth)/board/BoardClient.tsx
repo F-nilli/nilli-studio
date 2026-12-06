@@ -419,9 +419,6 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
   const activeCount = episodesWithTasks.filter(ep =>
     ep.tasks.some(t => ['ready', 'in_progress', 'in_review', 'revision'].includes(t.status))
   ).length
-  const overdueEpisodeCount = episodesWithTasks.filter(ep =>
-    new Date(ep.release_date + 'T00:00:00') < todayMidnight
-  ).length
   const notStartedCount = episodesWithTasks.filter(ep =>
     !ep.tasks.some(t => t.status === 'done' || t.status === 'approved')
   ).length
@@ -466,21 +463,32 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-[26px] font-bold text-white">Project Board</h1>
-          <p className="text-[#888] text-[15px] mt-1">{liveEpisodes.length} episode{liveEpisodes.length !== 1 ? 's' : ''}</p>
-        </div>
-        {canCreateProject(currentUser) && (
-          <button
-            onClick={() => setShowNewEpisodeModal(true)}
-            className="flex items-center gap-2 px-5 py-2.5 bg-[#ff3c00] hover:bg-[#e63600] text-white rounded-lg text-base font-semibold transition-colors cursor-pointer"
-          >
-            <Plus className="w-5 h-5" />
-            New Project
-          </button>
-        )}
+      {/* Header: one summary line (the top bar has New Project) */}
+      <div>
+        <h1 className="text-[26px] font-bold text-white">Project Board</h1>
+        <p className="text-[#888] text-[15px] mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>{activeCount} active</span>
+          {notStartedCount > 0 && (
+            <>
+              <span className="text-[#444]" aria-hidden>·</span>
+              <span className="flex items-center gap-1">
+                {notStartedCount} not started
+                <InfoIcon text="Projects where no task has been completed or approved yet." />
+              </span>
+            </>
+          )}
+          {nextEpisode && (
+            <>
+              <span className="text-[#444]" aria-hidden>·</span>
+              <button
+                onClick={() => router.push(`/episodes/${nextEpisode.id}`)}
+                className="text-[#aaa] hover:text-white transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff3c00] rounded"
+              >
+                Next release: <span className="text-white font-medium">{nextEpisode.guest_name}</span>, {(() => { const l = formatNextDeadlineLabel(nextEpisode); return l === 'Today' || l === 'Tomorrow' ? l.toLowerCase() : l })()}
+              </button>
+            </>
+          )}
+        </p>
       </div>
 
       {/* Active member filter chip */}
@@ -503,47 +511,6 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
               ×
             </button>
           </div>
-        </div>
-      )}
-
-      {/* Summary bar */}
-      {liveEpisodes.length > 0 && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {/* Active */}
-          <div className="rounded-xl p-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
-            <p className="text-3xl font-black text-white">{activeCount}</p>
-            <p className="text-sm text-[#888] mt-1">Active</p>
-          </div>
-          {/* Overdue episodes */}
-          <div className="rounded-xl p-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
-            <p className={`text-3xl font-black ${overdueEpisodeCount > 0 ? 'text-[#dc2626]' : 'text-white'}`}>{overdueEpisodeCount}</p>
-            <p className="text-sm text-[#888] mt-1">Overdue episodes</p>
-          </div>
-          {/* Not started */}
-          <div className="rounded-xl p-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
-            <p className="text-3xl font-black text-white">{notStartedCount}</p>
-            <p className="text-sm text-[#888] mt-1 flex items-center gap-1.5">
-              Not started
-              <InfoIcon text="Episodes where no tasks have been completed or approved yet. These projects have not had any production work begin." />
-            </p>
-          </div>
-          {/* Next deadline */}
-          {nextEpisode ? (
-            <button
-              onClick={() => router.push(`/episodes/${nextEpisode.id}`)}
-              className="rounded-xl p-4 text-left hover:bg-[#252525] transition-colors"
-              style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}
-            >
-              <p className="text-3xl font-black text-white">{formatNextDeadlineLabel(nextEpisode)}</p>
-              <p className="text-sm text-[#888] mt-1">Next deadline</p>
-              <p className="text-xs text-[#555] mt-0.5 truncate">{nextEpisode.guest_name} · {nextEpisode.client_label}</p>
-            </button>
-          ) : (
-            <div className="rounded-xl p-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
-              <p className="text-3xl font-black text-white">—</p>
-              <p className="text-sm text-[#888] mt-1">Next deadline</p>
-            </div>
-          )}
         </div>
       )}
 
@@ -711,10 +678,10 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
                   {stats.done > 0 ? (
                     <>
                       <div className="flex justify-between items-center mb-2">
-                        <span className="text-base text-[#888]">{stats.done} / {stats.total} tasks</span>
+                        <span className="text-base text-[#888]">{stats.done} / {stats.total} tasks{stats.blocked > 0 ? <span className="text-[#555]"> · {stats.blocked} queued</span> : null}</span>
                       </div>
-                      <div className="w-full bg-[#1e1e1e] rounded-full h-2.5">
-                        <div className="bg-[#ff3c00] h-2.5 rounded-full transition-all" style={{ width: `${stats.progress}%` }} />
+                      <div className="w-full bg-[#262626] rounded-full h-2.5">
+                        <div className="h-2.5 rounded-full transition-all" style={{ width: `${stats.progress}%`, background: 'rgba(255,255,255,0.55)' }} />
                       </div>
                     </>
                   ) : activePipelineStage ? (
@@ -726,22 +693,6 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
                   )}
                 </div>
 
-
-                {/* Stats row */}
-                <div className="grid grid-cols-3 gap-2 mb-4 pt-3 border-t border-[#1e1e1e]">
-                  <div className="text-center">
-                    <p className={`text-xl font-black ${stats.done > 0 ? 'text-green-400' : 'text-[#555]'}`}>{stats.done}</p>
-                    <p className="text-xs text-[#666] mt-0.5">Done</p>
-                  </div>
-                  <div className="text-center">
-                    <p className="text-xl font-black text-white">{stats.remaining}</p>
-                    <p className="text-xs text-[#666] mt-0.5">Remaining</p>
-                  </div>
-                  <div className="text-center">
-                    <p className={`text-xl font-black ${stats.blocked > 0 ? 'text-amber-400' : 'text-[#555]'}`}>{stats.blocked}</p>
-                    <p className="text-xs text-[#666] mt-0.5">Queued</p>
-                  </div>
-                </div>
 
                 {/* Who has it right now */}
                 {holder && (
@@ -770,10 +721,6 @@ export function BoardClient({ currentUser, episodes, tasks, allUsers, publishedE
                   </button>
                 )}
 
-                {/* Notes preview — always reserves space for 2 lines */}
-                <p className="text-xs text-[#666] leading-relaxed mb-3 line-clamp-2" style={{ minHeight: '2.5rem' }}>
-                  {ep.notes ?? ''}
-                </p>
 
                 {/* Footer — two lines */}
                 <div className="flex flex-col gap-2">

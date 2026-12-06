@@ -4,9 +4,9 @@ import { completionStatus } from '@/lib/taskCompletion'
 import { withSaveMotion } from '@/lib/saveMotion'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
-import { AlertCircle, Clock, Lock, CheckCircle, AlertTriangle, Calendar, Users, MessageSquare, SendHorizonal, Pencil, Trash2, ArrowRight } from 'lucide-react'
+import { AlertCircle, Clock, Lock, CheckCircle, AlertTriangle, Calendar, Users, MessageSquare, SendHorizonal, Pencil, Trash2, ArrowRight, BarChart2 } from 'lucide-react'
 import { usePendingActions } from '@/lib/usePendingActions'
 import { WorkloadMetricsCard } from '@/components/dashboard/WorkloadMetricsCard'
 import { UndoToastStack } from '@/components/ui/UndoToastStack'
@@ -14,6 +14,7 @@ import { differenceInDays, differenceInHours, format, startOfToday } from 'date-
 import { Task, Episode, User, TaskStatus, UserQuota } from '@/lib/types'
 import { StatusBadge, VersionBadge } from '@/components/ui/Badge'
 import { Avatar } from '@/components/ui/Avatar'
+import { Modal } from '@/components/ui/Modal'
 import { cn, formatDate, isOverdue, parseDate } from '@/lib/utils'
 import { markTaskNotificationsRead, sendNotification } from '@/lib/notifications'
 import { TRACK_COLORS } from '@/lib/constants'
@@ -516,6 +517,9 @@ function AdminDashboard({ currentUser, tasks, reviewTasks, atRiskTasks, upcoming
   }, {})
   const teamOverdue = Object.values(teamOverdueMap).sort((a, b) => b.count - a.count)
 
+  const [panel, setPanel] = useState<'attention' | 'releases' | 'workload' | 'monthly' | null>(null)
+  const closePanel = useCallback(() => setPanel(null), [])
+
   return (
     <div className="space-y-10">
       {/* Greeting */}
@@ -526,9 +530,13 @@ function AdminDashboard({ currentUser, tasks, reviewTasks, atRiskTasks, upcoming
         <p className="text-[#888] text-[15px] mt-1">
           {activeTasks.length} task{activeTasks.length !== 1 ? 's' : ''} assigned to you
           {atRiskTasks.length > 0 && (
-            <span className="ml-2 text-[#ff3c00] font-medium">
+            <button
+              type="button"
+              onClick={() => setPanel('attention')}
+              className="ml-2 text-[#ff3c00] font-medium hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff3c00] rounded"
+            >
               · {atRiskTasks.length} at risk across the team
-            </span>
+            </button>
           )}
         </p>
       </div>
@@ -572,117 +580,120 @@ function AdminDashboard({ currentUser, tasks, reviewTasks, atRiskTasks, upcoming
         </div>
       )}
 
-      {/* Zone 3: Studio Overview */}
-      <div className="space-y-6">
-        <ZoneHeader title="Studio Overview" />
-
-        {/* Stat cards */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          <StatCard
-            icon={<AlertTriangle className="w-4 h-4" style={{ color: atRiskTasks.length > 0 ? '#ff3c00' : '#444' }} />}
-            label="At Risk"
-            value={atRiskTasks.length}
-            valueColor={atRiskTasks.length > 0 ? '#ff3c00' : '#555'}
+      {/* Everything else lives behind buttons, so your own work stays on top */}
+      <div className="space-y-3">
+        <h2 className="sr-only">Studio</h2>
+        <div className="flex flex-wrap gap-2.5">
+          <StudioButton
+            icon={<AlertTriangle className="w-4 h-4" />}
+            label="Needs attention"
+            count={atRiskTasks.length}
+            tone={atRiskTasks.length > 0 ? 'alert' : 'muted'}
+            onClick={() => setPanel('attention')}
           />
-          <StatCard
-            icon={<Users className="w-4 h-4" style={{ color: teamOverdue.length > 0 ? '#f59e0b' : '#444' }} />}
-            label="Members Overdue"
-            value={teamOverdue.length}
-            valueColor={teamOverdue.length > 0 ? '#f59e0b' : '#555'}
+          <StudioButton
+            icon={<Calendar className="w-4 h-4" />}
+            label="Upcoming releases"
+            count={upcomingReleases.length}
+            onClick={() => setPanel('releases')}
           />
-          <StatCard
-            icon={<Calendar className="w-4 h-4" style={{ color: upcomingReleases.length > 0 ? '#60a5fa' : '#444' }} />}
-            label="Upcoming Releases"
-            value={upcomingReleases.length}
-            valueColor={upcomingReleases.length > 0 ? '#60a5fa' : '#555'}
+          <StudioButton
+            icon={<Users className="w-4 h-4" />}
+            label="Team workload"
+            count={teamTasks.length}
+            onClick={() => setPanel('workload')}
+          />
+          <StudioButton
+            icon={<BarChart2 className="w-4 h-4" />}
+            label="Monthly stats"
+            onClick={() => setPanel('monthly')}
           />
         </div>
-
-        {/* At Risk tasks */}
-        {atRiskTasks.length > 0 && (
-          <div className="space-y-3">
-            <h3 className="text-[12px] font-semibold text-[#ff3c00] uppercase tracking-[0.08em]">At Risk</h3>
-            <div className="space-y-2">
-              {atRiskTasks.slice(0, 8).map(task => (
-                <AtRiskTaskRow key={task.id} task={task} onClick={() => onTaskClick(task)} />
-              ))}
-              {atRiskTasks.length > 8 && (
-                <p className="text-sm text-[#555] pl-1">+{atRiskTasks.length - 8} more tasks needing attention</p>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Team overdue members */}
-        {teamOverdue.length > 0 && (
-          <div className="space-y-3">
-            <h3 className="text-[12px] font-semibold text-amber-500 uppercase tracking-[0.08em]">Team Overdue</h3>
-            <div className="flex flex-wrap gap-3">
-              {teamOverdue.map(({ user, count }) => (
-                <Link
-                  key={user.id}
-                  href={`/board?member=${user.id}`}
-                  className="flex items-center gap-2.5 rounded-lg px-3 py-2 group transition-all"
-                  style={{ background: '#1a1a1a', border: '1px solid rgba(245,158,11,0.25)' }}
-                  onMouseEnter={e => {
-                    const el = e.currentTarget as HTMLElement
-                    el.style.background = '#222'
-                    el.style.borderColor = 'rgba(247,147,26,0.4)'
-                  }}
-                  onMouseLeave={e => {
-                    const el = e.currentTarget as HTMLElement
-                    el.style.background = '#1a1a1a'
-                    el.style.borderColor = 'rgba(245,158,11,0.25)'
-                  }}
-                >
-                  <div
-                    className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white"
-                    style={{ background: user.avatar_color || '#444' }}
-                  >
-                    {user.name[0].toUpperCase()}
-                  </div>
-                  <span className="text-sm text-white font-medium">{user.name.split(' ')[0]}</span>
-                  <span className="text-xs font-bold text-amber-400 bg-amber-400/10 px-1.5 py-0.5 rounded-full">
-                    {count}
-                  </span>
-                  <span className="text-[#555] opacity-0 group-hover:opacity-100 transition-opacity text-sm ml-0.5">→</span>
-                </Link>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Upcoming Releases */}
-        {upcomingReleases.length > 0 && (
-          <div className="space-y-3">
-            <h3 className="text-[12px] font-semibold text-blue-400 uppercase tracking-[0.08em]">Upcoming Releases</h3>
-            <div className="space-y-2">
-              {upcomingReleases.map(ep => (
-                <UpcomingReleaseRow key={ep.id} episode={ep} />
-              ))}
-            </div>
-          </div>
-        )}
-
       </div>
 
-      {/* Zone 4: Team Workload */}
-      <div className="space-y-4">
-        <ZoneHeader title="Team Workload" count={teamTasks.length} />
-        <WorkloadSection teamTasks={teamTasks} allUsers={allUsers} onTaskClick={onTaskClick} />
-      </div>
+      <Modal open={panel === 'attention'} title={`Needs attention (${atRiskTasks.length})`} onClose={closePanel}>
+        {atRiskTasks.length === 0 ? (
+          <p className="text-sm text-[#666] py-6 text-center">Nothing at risk right now.</p>
+        ) : (
+          <div className="space-y-6">
+            {/* Team overdue members */}
+            {teamOverdue.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-[12px] font-semibold text-amber-500 uppercase tracking-[0.08em]">Overdue by person</h3>
+                <div className="flex flex-wrap gap-3">
+                  {teamOverdue.map(({ user, count }) => (
+                    <Link
+                      key={user.id}
+                      href={`/board?member=${user.id}`}
+                      className="flex items-center gap-2.5 rounded-lg px-3 py-2 group transition-all"
+                      style={{ background: '#1a1a1a', border: '1px solid rgba(245,158,11,0.25)' }}
+                      onMouseEnter={e => {
+                        const el = e.currentTarget as HTMLElement
+                        el.style.background = '#222'
+                        el.style.borderColor = 'rgba(247,147,26,0.4)'
+                      }}
+                      onMouseLeave={e => {
+                        const el = e.currentTarget as HTMLElement
+                        el.style.background = '#1a1a1a'
+                        el.style.borderColor = 'rgba(245,158,11,0.25)'
+                      }}
+                    >
+                      <Avatar name={user.name} color={user.avatar_color} size="sm" avatarUrl={user.avatar_url} />
+                      <span className="text-sm text-white font-medium">{user.name.split(' ')[0]}</span>
+                      <span className="text-xs font-bold text-amber-400 bg-amber-400/10 px-1.5 py-0.5 rounded-full">
+                        {count}
+                      </span>
+                      <span className="text-[#555] opacity-0 group-hover:opacity-100 transition-opacity text-sm ml-0.5">→</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {/* Zone 5: Monthly Workload Metrics */}
-      <WorkloadMetricsCard allUsers={allUsers} />
+            {/* At Risk tasks */}
+            {atRiskTasks.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-[12px] font-semibold text-[#ff3c00] uppercase tracking-[0.08em]">Tasks</h3>
+                <div className="space-y-2">
+                  {atRiskTasks.map(task => (
+                    <AtRiskTaskRow key={task.id} task={task} onClick={() => { closePanel(); onTaskClick(task) }} />
+                  ))}
+                </div>
+              </div>
+            )}
 
-      {/* Zone 6: Monthly Output (quota tracking) */}
-      {userQuotas.length > 0 && (
-        <MonthlyOutputSection
-          quotas={userQuotas}
-          monthlyOutput={monthlyOutput}
-          allUsers={allUsers}
-        />
-      )}
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={panel === 'releases'} title={`Upcoming releases (${upcomingReleases.length})`} onClose={closePanel}>
+        {upcomingReleases.length === 0 ? (
+          <p className="text-sm text-[#666] py-6 text-center">No upcoming releases.</p>
+        ) : (
+          <div className="space-y-2">
+            {upcomingReleases.map(ep => (
+              <UpcomingReleaseRow key={ep.id} episode={ep} />
+            ))}
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={panel === 'workload'} title={`Team workload (${teamTasks.length})`} onClose={closePanel} width="max-w-5xl">
+        <WorkloadSection teamTasks={teamTasks} allUsers={allUsers} onTaskClick={(t) => { closePanel(); onTaskClick(t) }} />
+      </Modal>
+
+      <Modal open={panel === 'monthly'} title="Monthly stats" onClose={closePanel} width="max-w-5xl">
+        <div className="space-y-6">
+          <WorkloadMetricsCard allUsers={allUsers} />
+          {userQuotas.length > 0 && (
+            <MonthlyOutputSection
+              quotas={userQuotas}
+              monthlyOutput={monthlyOutput}
+              allUsers={allUsers}
+            />
+          )}
+        </div>
+      </Modal>
     </div>
   )
 }
@@ -955,10 +966,44 @@ function ZoneHeader({ title, count, color = 'default' }: { title: string; count?
   )
 }
 
+function StudioButton({ icon, label, count, tone = 'default', onClick }: {
+  icon: React.ReactNode
+  label: string
+  count?: number
+  tone?: 'default' | 'alert' | 'muted'
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff3c00]/60',
+        tone === 'alert' ? 'text-[#ff7a4d] hover:text-white' : 'text-[#aaa] hover:text-white'
+      )}
+      style={{
+        background: '#171717',
+        border: tone === 'alert' ? '1px solid rgba(255,60,0,0.4)' : '1px solid rgba(255,255,255,0.09)',
+      }}
+    >
+      {icon}
+      {label}
+      {count !== undefined && (
+        <span className={cn(
+          'text-xs font-semibold px-1.5 py-0.5 rounded-full',
+          tone === 'alert' ? 'bg-[#ff3c00]/20 text-[#ff7a4d]' : 'bg-white/[0.07] text-[#888]'
+        )}>
+          {count}
+        </span>
+      )}
+    </button>
+  )
+}
+
 function SectionLabel({ label, count }: { label: string; count: number }) {
   return (
     <div className="flex items-center gap-2">
-      <h2 className="text-[12px] font-semibold text-[#888] uppercase tracking-[0.08em]">{label}</h2>
+      <h3 className="text-[12px] font-semibold text-[#888] uppercase tracking-[0.08em]">{label}</h3>
       <span className="text-[#888] text-[12px] font-medium px-2 py-0.5 rounded-full" style={{ background: 'rgba(255,255,255,0.07)' }}>
         {count}
       </span>
@@ -974,18 +1019,6 @@ function EmptyZone({ message }: { message: string }) {
     >
       <Clock className="w-7 h-7 text-[#2a2a2a] mb-2.5" />
       <p className="text-[#444] text-sm">{message}</p>
-    </div>
-  )
-}
-
-function StatCard({ icon, label, value, valueColor }: { icon: React.ReactNode; label: string; value: number; valueColor: string }) {
-  return (
-    <div className="rounded-xl p-5 space-y-3" style={{ background: '#171717', border: '1px solid rgba(255,255,255,0.07)' }}>
-      <div className="flex items-center gap-2 text-[#666] text-[11px] font-semibold uppercase tracking-wider">
-        {icon}
-        {label}
-      </div>
-      <span className="text-4xl font-black block" style={{ color: valueColor }}>{value}</span>
     </div>
   )
 }
@@ -1065,13 +1098,7 @@ function AtRiskTaskRow({ task, onClick }: { task: Task & { episode: Episode }; o
       onMouseLeave={e => (e.currentTarget.style.borderColor = 'rgba(255,60,0,0.25)')}
     >
       {assignee && (
-        <div
-          className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white"
-          style={{ background: assignee.avatar_color || '#444' }}
-          title={assignee.name}
-        >
-          {assignee.name[0].toUpperCase()}
-        </div>
+        <Avatar name={assignee.name} color={assignee.avatar_color} size="md" avatarUrl={assignee.avatar_url} />
       )}
       <div className="flex-1 min-w-0">
         <p className="text-[13px] font-medium text-white truncate">{task.label}</p>
@@ -1257,7 +1284,7 @@ function ReviewTaskCard({ task, onClick, showAssignee = false }: {
       <div className="flex items-start justify-between gap-3">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
-            <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: trackColor }} />
+            <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: trackColor }} title={task.track} />
             <span className="text-sm text-[#888] truncate">
               {task.episode?.guest_name} · {task.episode?.client_label}
             </span>
@@ -1585,7 +1612,6 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
             </span>
           </div>
           <p className="text-[15px] font-medium text-white">{task.label}</p>
-          <p className="text-[13px] text-[#888] mt-0.5">{task.track}</p>
           {task.episode?.footage_url && ['Trailer', 'Clips & Shorts', 'Long-form'].includes(task.track) && (
             <a
               href={task.episode.footage_url}
@@ -1612,7 +1638,7 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
         </div>
         <button
           onClick={handleAction}
-          className="shrink-0 px-3 py-1.5 bg-[#f7931a] hover:bg-[#e07d10] disabled:opacity-50 text-black text-xs font-bold rounded-full transition-colors whitespace-nowrap"
+          className="shrink-0 px-3 py-1.5 bg-[#ff3c00] hover:bg-[#e63600] disabled:opacity-50 text-white text-xs font-bold rounded-full transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff3c00]/60"
         >
           {getActionLabel(task)}
         </button>
@@ -1652,16 +1678,20 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
         <div className="flex items-center gap-2 min-w-0">
           {canReassign && taskAssignee && !['done', 'approved'].includes(task.status) ? (
             <>
-              <Avatar name={taskAssignee.name} color={taskAssignee.avatar_color} size="sm" avatarUrl={taskAssignee.avatar_url} />
-              <span className="text-xs text-[#666] truncate">{taskAssignee.name}</span>
+              {taskAssignee.id !== currentUser.id && (
+                <>
+                  <Avatar name={taskAssignee.name} color={taskAssignee.avatar_color} size="sm" avatarUrl={taskAssignee.avatar_url} />
+                  <span className="text-xs text-[#666] truncate">{taskAssignee.name}</span>
+                </>
+              )}
               <button
                 onClick={() => setReassignOpen(o => !o)}
-                className="text-[11px] text-[#f7931a]/60 hover:text-[#f7931a] hover:underline cursor-pointer transition-colors ml-1 shrink-0"
+                className="text-[11px] text-[#888] hover:text-white hover:underline cursor-pointer transition-colors shrink-0"
               >
                 Reassign
               </button>
             </>
-          ) : taskAssignee ? (
+          ) : taskAssignee && taskAssignee.id !== currentUser.id ? (
             <>
               <Avatar name={taskAssignee.name} color={taskAssignee.avatar_color} size="sm" avatarUrl={taskAssignee.avatar_url} />
               <span className="text-xs text-[#666] truncate">{taskAssignee.name}</span>

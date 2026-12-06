@@ -1,7 +1,9 @@
 'use client'
 
 import { useState } from 'react'
-import { Trash2 } from 'lucide-react'
+import { Trash2, ChevronDown } from 'lucide-react'
+import { ResizeMotion } from '@/components/motion/WorkflowMotion'
+import { cn } from '@/lib/utils'
 import type { Task, User } from '@/lib/types'
 import { Spinner } from '@/components/ui/Spinner'
 import { DependencyPicker } from './DependencyPicker'
@@ -30,6 +32,8 @@ export function TaskStructureEditor({ task, allTasks, allUsers, onTasksReplace, 
   const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  // Collapsed by default: it's admin housekeeping, not part of the task.
+  const [open, setOpen] = useState(false)
 
   const originalDeps = [...(task.dep_task_ids ?? [])].sort().join(',')
   const depsChanged = [...deps].sort().join(',') !== originalDeps
@@ -73,8 +77,24 @@ export function TaskStructureEditor({ task, allTasks, allUsers, onTasksReplace, 
   }
 
   return (
-    <div className="pt-2.5 mt-1 border-t border-[#1e1e1e] space-y-2.5">
-      <p className="text-[10px] text-[#555] uppercase tracking-wider">Project structure</p>
+    <div className="pt-2.5 mt-1 border-t border-[#1e1e1e]">
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        aria-expanded={open}
+        className="w-full flex items-center gap-1.5 text-[10px] text-[#555] hover:text-[#999] uppercase tracking-wider transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff3c00] rounded"
+      >
+        Project structure
+        {!open && (
+          <span className="normal-case tracking-normal text-[11px] text-[#444]">
+            · waits on {(task.dep_task_ids ?? []).length} · {task.requires_approval ? 'approval' : 'no approval'}
+          </span>
+        )}
+        <ChevronDown className={cn('w-3 h-3 ml-auto transition-transform duration-200 motion-reduce:transition-none', open && 'rotate-180')} />
+      </button>
+      <ResizeMotion>
+      {open && (
+      <div className="space-y-2.5 pt-2.5">
 
       <div>
         <p className="text-[11px] text-[#888] mb-1">Waits on</p>
@@ -128,6 +148,9 @@ export function TaskStructureEditor({ task, allTasks, allUsers, onTasksReplace, 
           </button>
         )}
       </div>
+      </div>
+      )}
+      </ResizeMotion>
     </div>
   )
 }
