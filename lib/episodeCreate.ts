@@ -160,7 +160,13 @@ export function resolveApproverId(
   users: { id: string; name: string }[]
 ): string | null {
   if (!raw) return null
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) return raw
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
+    // Callers pass active users only: an approver who was deactivated is
+    // dropped, and the task's approval falls to admins.
+    if (users.some(u => u.id === raw)) return raw
+    console.warn(`[episodeCreate] approver ${raw} is not an active user`)
+    return null
+  }
   const match = users.find(u => u.name.toLowerCase() === raw.toLowerCase())
   if (!match) console.warn(`[episodeCreate] approver '${raw}' not found in users table`)
   return match?.id ?? null

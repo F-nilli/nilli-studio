@@ -51,7 +51,12 @@ function formatLastSeen(lastSeenAt: string | null | undefined): { label: string;
 interface ActionTarget {
   user: User
   action: 'deactivate' | 'delete'
-  tasks: { id: string; label: string }[]
+  // Unfinished tasks in live projects, queued ones included.
+  tasks: { id: string; label: string; status: string }[]
+  // Unfinished tasks they are the approver of.
+  approvals: { id: string; label: string }[]
+  // Template steps that would keep assigning new work to them.
+  templateCount: number
 }
 
 interface Props {
@@ -261,32 +266,71 @@ function TeamTab({ currentUser, allUsers, taskCountByUser }: {
   async function openActionModal(user: User, action: 'deactivate' | 'delete') {
     setReassigneeId('')
     setUpdateTemplates(true)
-    const { data: tasks } = await supabase
-      .from('tasks')
-      .select('id, label')
-      .eq('assignee_id', user.id)
-      .in('status', ['in_progress', 'in_review', 'revision'])
-    setActionTarget({ user, action, tasks: tasks ?? [] })
+    const open = ['locked', 'in_progress', 'in_review', 'revision']
+    const [tasksRes, approvalsRes, templatesRes] = await Promise.all([
+      supabase
+        .from('tasks')
+        .select('id, label, status, episode:episodes!inner(archived)')
+        .eq('assignee_id', user.id)
+        .in('status', open)
+        .eq('episode.archived', false),
+      supabase
+        .from('tasks')
+        .select('id, label, episode:episodes!inner(archived)')
+        .eq('approver_id', user.id)
+        .in('status', open)
+        .eq('episode.archived', false),
+      supabase
+        .from('task_templates')
+        .select('id', { count: 'exact', head: true })
+        .or(`assignee_id.eq.${user.id},approver_id.eq.${user.id}`),
+    ])
+    setActionTarget({
+      user,
+      action,
+      tasks: (tasksRes.data ?? []).map(t => ({ id: t.id, label: t.label, status: t.status })),
+      approvals: (approvalsRes.data ?? []).map(t => ({ id: t.id, label: t.label })),
+      templateCount: templatesRes.count ?? 0,
+    })
   }
 
   async function handleConfirmAction() {
     if (!actionTarget) return
-    const { user, action, tasks } = actionTarget
+    const { user, action, tasks, approvals } = actionTarget
     setModalLoading(true)
 
-    // Reassign active tasks
-    if (tasks.length > 0 && reassigneeId) {
-      await supabase.from('tasks').update({ assignee_id: reassigneeId }).in('id', tasks.map(t => t.id))
-      setTaskCounts(prev => ({
-        ...prev,
-        [user.id]: 0,
-        [reassigneeId]: (prev[reassigneeId] || 0) + tasks.length,
-      }))
-    }
-
-    // Also update task templates so future episodes assign to the new person
-    if (reassigneeId && updateTemplates) {
-      await supabase.from('task_templates').update({ assignee_id: reassigneeId }).eq('assignee_id', user.id)
+    // Hand over their work first, and stop if any part fails, so nobody is
+    // deactivated while still holding tasks.
+    if (reassigneeId) {
+      const steps = [
+        tasks.length > 0
+          ? supabase.from('tasks').update({ assignee_id: reassigneeId }).in('id', tasks.map(t => t.id))
+          : null,
+        approvals.length > 0
+          ? supabase.from('tasks').update({ approver_id: reassigneeId }).in('id', approvals.map(t => t.id))
+          : null,
+        // Templates: future projects assign and route approvals to the new person.
+        updateTemplates
+          ? supabase.from('task_templates').update({ assignee_id: reassigneeId }).eq('assignee_id', user.id)
+          : null,
+        updateTemplates
+          ? supabase.from('task_templates').update({ approver_id: reassigneeId }).eq('approver_id', user.id)
+          : null,
+      ].filter(Boolean)
+      const results = await Promise.all(steps)
+      if (results.some(r => r && r.error)) {
+        console.error('[Team] handover failed:', results.map(r => r?.error).filter(Boolean))
+        showToast(`Could not hand over all of ${user.name}'s work. Nothing was ${action === 'delete' ? 'deleted' : 'deactivated'}; please try again.`, true)
+        setModalLoading(false)
+        return
+      }
+      if (tasks.length > 0) {
+        setTaskCounts(prev => ({
+          ...prev,
+          [user.id]: 0,
+          [reassigneeId]: (prev[reassigneeId] || 0) + tasks.length,
+        }))
+      }
     }
 
     if (action === 'deactivate') {
@@ -690,9 +734,16 @@ function UserActionModal({ target, otherUsers, reassigneeId, onReassigneeChange,
   onConfirm: () => void
   onCancel: () => void
 }) {
-  const { user, action, tasks } = target
-  const hasTasks = tasks.length > 0
+  const { user, action, tasks, approvals, templateCount } = target
+  const hasTasks = tasks.length + approvals.length > 0
+  const hasWork = hasTasks || templateCount > 0
   const isDelete = action === 'delete'
+  const queued = tasks.filter(t => t.status === 'locked').length
+  const summary = [
+    tasks.length > 0 ? `${tasks.length} unfinished task${tasks.length !== 1 ? 's' : ''}${queued > 0 ? ` (${queued} queued)` : ''}` : null,
+    approvals.length > 0 ? `${approvals.length} task${approvals.length !== 1 ? 's' : ''} to approve` : null,
+    templateCount > 0 ? `${templateCount} template step${templateCount !== 1 ? 's' : ''}` : null,
+  ].filter(Boolean).join(', ')
 
   // Close on Escape
   useEffect(() => {
@@ -731,14 +782,14 @@ function UserActionModal({ target, otherUsers, reassigneeId, onReassigneeChange,
             </div>
           )}
 
-          {hasTasks ? (
+          {hasWork ? (
             <div className="space-y-3">
               <p className="text-sm text-[#aaa]">
-                {user.name} has <span className="text-white font-semibold">{tasks.length} active task{tasks.length !== 1 ? 's' : ''}</span>.
-                Reassign them before {isDelete ? 'deleting' : 'deactivating'}.
+                {user.name} has <span className="text-white font-semibold">{summary}</span>.
+                {hasTasks ? ` Hand them over before ${isDelete ? 'deleting' : 'deactivating'}.` : ' New projects would still assign work to them.'}
               </p>
               <div>
-                <label className="text-[12px] text-[#888] mb-1.5 block font-medium">Reassign all tasks to</label>
+                <label className="text-[12px] text-[#888] mb-1.5 block font-medium">Hand everything over to{hasTasks ? '' : ' (optional)'}</label>
                 <select
                   value={reassigneeId}
                   onChange={e => onReassigneeChange(e.target.value)}
@@ -752,7 +803,7 @@ function UserActionModal({ target, otherUsers, reassigneeId, onReassigneeChange,
                 </select>
               </div>
               {/* Template update checkbox — only relevant when a reassignee is chosen */}
-              {reassigneeId && (
+              {reassigneeId && templateCount > 0 && (
                 <label className="flex items-start gap-2.5 cursor-pointer select-none group">
                   <input
                     type="checkbox"
@@ -761,7 +812,7 @@ function UserActionModal({ target, otherUsers, reassigneeId, onReassigneeChange,
                     className="mt-0.5 accent-[#f7931a] w-3.5 h-3.5 shrink-0 cursor-pointer"
                   />
                   <span className="text-[13px] text-[#aaa] group-hover:text-white transition-colors leading-snug">
-                    Also update task templates
+                    Also update {templateCount} template step{templateCount !== 1 ? 's' : ''}
                     <span className="block text-[11px] text-[#555] mt-0.5">
                       Future episodes for all clients will assign these task slots to {otherUsers.find(u => u.id === reassigneeId)?.name ?? 'the new member'} instead
                     </span>
@@ -774,7 +825,15 @@ function UserActionModal({ target, otherUsers, reassigneeId, onReassigneeChange,
                 {tasks.map(t => (
                   <div key={t.id} className="flex items-center gap-2 px-2 py-1 rounded" style={{ background: '#1a1a1a' }}>
                     <span className="w-1 h-1 rounded-full bg-[#555] shrink-0" />
-                    <span className="text-[12px] text-[#888] truncate">{t.label}</span>
+                    <span className="text-[12px] text-[#888] truncate flex-1">{t.label}</span>
+                    {t.status === 'locked' && <span className="text-[10px] text-[#555] shrink-0">Queued</span>}
+                  </div>
+                ))}
+                {approvals.map(t => (
+                  <div key={`a-${t.id}`} className="flex items-center gap-2 px-2 py-1 rounded" style={{ background: '#1a1a1a' }}>
+                    <span className="w-1 h-1 rounded-full bg-purple-400/60 shrink-0" />
+                    <span className="text-[12px] text-[#888] truncate flex-1">{t.label}</span>
+                    <span className="text-[10px] text-purple-300/70 shrink-0">Approver</span>
                   </div>
                 ))}
               </div>
@@ -782,8 +841,8 @@ function UserActionModal({ target, otherUsers, reassigneeId, onReassigneeChange,
           ) : (
             <p className="text-sm text-[#aaa]">
               {isDelete
-                ? `${user.name} has no active tasks and will be permanently removed from the system.`
-                : `${user.name} has no active tasks. They will be prevented from logging in.`}
+                ? `${user.name} has no unfinished work and will be permanently removed from the system.`
+                : `${user.name} has no unfinished work. They will be prevented from logging in.`}
             </p>
           )}
         </div>
@@ -1590,7 +1649,7 @@ function QuotaSection({ allUsers }: { allUsers: User[] }) {
         <div className="flex items-center gap-2 px-5 py-3 border-b" style={{ borderColor: 'rgba(255,255,255,0.06)', background: '#1a1a1a' }}>
           <select value={newUserId} onChange={e => setNewUserId(e.target.value)} className={inputCls}>
             <option value="">Select member…</option>
-            {allUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+            {allUsers.filter(u => u.active !== false).map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
           <select value={newTrack} onChange={e => setNewTrack(e.target.value)} className={inputCls}>
             {TRACKS.map(t => <option key={t} value={t}>{t}</option>)}
@@ -1728,7 +1787,7 @@ function SortableTaskRow({ task, idx, allTasks, allUsers, onUpdate, onRemove }: 
         className="px-3 py-2 bg-[#1e1e1e] border border-[#333] text-white rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-[#ff3c00] w-full"
       >
         <option value="">Unassigned</option>
-        {allUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+        {allUsers.filter(u => u.active !== false || u.id === task.assignee_id).map(u => <option key={u.id} value={u.id}>{u.name}{u.active === false ? ' (inactive)' : ''}</option>)}
       </select>
 
       {/* Days */}
@@ -1790,7 +1849,7 @@ function SortableTaskRow({ task, idx, allTasks, allUsers, onUpdate, onRemove }: 
         className="px-3 py-2 bg-[#1e1e1e] border border-[#333] text-white rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-[#ff3c00] w-full"
       >
         <option value="">— No approval</option>
-        {allUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+        {allUsers.filter(u => u.active !== false || u.id === task.approver_id).map(u => <option key={u.id} value={u.id}>{u.name}{u.active === false ? ' (inactive)' : ''}</option>)}
       </select>
 
       <button

@@ -114,8 +114,10 @@ export async function POST(req: NextRequest) {
     .single()
   if (!client) return NextResponse.json({ error: 'Unknown client' }, { status: 400 })
 
-  const { data: allUsers } = await admin.from('users').select('id, name')
-  const users = allUsers ?? []
+  const { data: allUsers } = await admin.from('users').select('id, name, active')
+  // Deactivated members never receive new work: a template step still
+  // pointing at one falls back to the creator.
+  const users = (allUsers ?? []).filter(u => u.active !== false)
   const validUserIds = new Set(users.map(u => u.id))
 
   // Convert a datetime-local wall clock (browser tz) to a UTC ISO string.
