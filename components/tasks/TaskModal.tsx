@@ -626,8 +626,8 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
                 className="btn-primary w-full py-2.5 px-4 cursor-pointer text-white font-semibold rounded-lg text-base"
               >
                 {task.status === 'in_progress'
-                  ? (task.approver_id ? 'Submit for Review' : 'Mark Done')
-                  : task.status === 'revision' ? (completionStatus(task) === 'done' ? 'Mark Done' : 'Resubmit for Review')
+                  ? (task.approver_id ? 'Submit for Review' : 'Mark Complete')
+                  : task.status === 'revision' ? (completionStatus(task) === 'done' ? 'Mark Complete' : 'Resubmit for Review')
                   : `Mark as ${STATUS_LABELS[nextStatus!]}`}
               </button>
             )}

@@ -460,8 +460,7 @@ export function TopBar({ user, collapsed = false, isMobile = false }: Props) {
           {user && isAdminOrManager && (
             <button
               onClick={() => setShowNewEpisodeModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13px] font-semibold text-black transition-all hover:scale-[1.02] cursor-pointer shrink-0"
-              style={{ background: 'linear-gradient(to bottom, #ff9a30, #e8820a)', border: '1px solid #f7931a', boxShadow: '0 1px 3px rgba(0,0,0,0.4)' }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13px] font-semibold text-white bg-[#ff3c00] hover:bg-[#e63600] transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#ff3c00]/60"
             >
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">New Project</span>
