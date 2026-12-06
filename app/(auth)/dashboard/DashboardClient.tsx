@@ -651,7 +651,7 @@ function AdminDashboard({ currentUser, tasks, reviewTasks, atRiskTasks, upcoming
       </Modal>
 
       <Modal open={panel === 'monthly'} title="Monthly workload" onClose={closePanel} width="max-w-5xl">
-        <WorkloadMetricsCard allUsers={allUsers} />
+        <WorkloadMetricsCard allUsers={allUsers} embedded />
       </Modal>
     </div>
   )

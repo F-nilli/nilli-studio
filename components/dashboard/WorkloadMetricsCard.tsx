@@ -35,10 +35,12 @@ interface MonthMetrics {
   trend: { label: string; month: string; completed: number; reviewed: number }[]
 }
 
-export function WorkloadMetricsCard({ allUsers: propUsers }: { allUsers?: User[] }) {
+// `embedded`: shown inside a dialog that already has a title, so it renders
+// open, with no collapsible header or card frame of its own.
+export function WorkloadMetricsCard({ allUsers: propUsers, embedded = false }: { allUsers?: User[]; embedded?: boolean }) {
   const supabase = createClient()
 
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(embedded)
   const [allUsers, setAllUsers] = useState<User[]>(propUsers ?? [])
   const [selectedUserId, setSelectedUserId] = useState<string>('')
   const [currentMonth, setCurrentMonth] = useState(() => startOfMonth(new Date()))
@@ -118,10 +120,11 @@ export function WorkloadMetricsCard({ allUsers: propUsers }: { allUsers?: User[]
 
   return (
     <div
-      className="rounded-2xl overflow-hidden"
-      style={{ border: '1px solid rgba(255,255,255,0.07)', background: '#161616' }}
+      className={embedded ? '' : 'rounded-2xl overflow-hidden'}
+      style={embedded ? undefined : { border: '1px solid rgba(255,255,255,0.07)', background: '#161616' }}
     >
-      {/* Header */}
+      {/* Header (collapsible card only) */}
+      {!embedded && (
       <button
         onClick={() => setOpen(o => !o)}
         className="w-full flex items-center justify-between px-5 py-4 text-left hover:bg-white/[0.02] transition-colors"
@@ -139,10 +142,11 @@ export function WorkloadMetricsCard({ allUsers: propUsers }: { allUsers?: User[]
         </div>
         {open ? <ChevronUp className="w-4 h-4 text-[#555]" /> : <ChevronDown className="w-4 h-4 text-[#555]" />}
       </button>
+      )}
 
       {/* Expanded content */}
       {open && (
-        <div className="px-5 pb-6 space-y-6">
+        <div className={embedded ? 'space-y-6' : 'px-5 pb-6 space-y-6'}>
           {/* Controls: pills + month nav */}
           <div className="space-y-3">
             {/* Member pills */}
