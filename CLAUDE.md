@@ -71,6 +71,10 @@ clear the bypass marker and retain normal approver routing. Apply
 `supabase/migration_client_revision_rounds.sql` before deploying this code.
 Existing stuck tasks are not automatically reclassified.
 
+## Live project structure
+
+Admins/ops change a live project's tasks from the project page (Add task form, and "Project structure" in each task's expand panel: waits on, approver, remove). All writes go through the service-role `/api/tasks/structure` route (role check, cycle check, detaches removed tasks from dependents, then `unlockReadyTasks`). Deactivated members never get new work: create/spawn routes fall back to the creator and drop inactive approvers; the deactivate dialog hands over queued and active tasks, approvals and template steps, and aborts if any handover write fails.
+
 ## Task briefs
 
 Per-task `tasks.brief` is the main instruction channel (shown on the assignee's dashboard card, queued cards, approver review cards and project task rows via `BriefPreview`). Revision asks are stacked on top of the brief as labelled plain-text blocks (`lib/briefRevision.ts`): Client Requested Changes accepts an optional review link + per-task instructions (`/api/tasks/client-changes`), and an internal Send Back reason is stored by the service-role `/api/tasks/revision-note` route (approvers can be members, whose `brief` column is frozen by the guard). Briefs can also be written per task in the New Project form (`briefs` map on `/api/episodes/create`). No Slack alerts for briefs, by Francis's choice.

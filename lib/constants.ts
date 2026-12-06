@@ -39,3 +39,5 @@ export const TEAM_MEMBERS = [
   { name: 'Zeeshan', email: 'zeeshan@nillistudio.com', role: 'member' as UserRole, color: '#34d399' },
   { name: 'Phil', email: 'phil@nillistudio.com', role: 'member' as UserRole, color: '#38bdf8' },
 ]
+
+export const TRACKS = Object.keys(TRACK_COLORS) as Track[]

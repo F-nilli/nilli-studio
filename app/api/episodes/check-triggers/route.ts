@@ -80,7 +80,9 @@ export async function POST(req: NextRequest) {
     if (!pipelineTemplates || pipelineTemplates.length === 0) continue
 
     // Load all users for approver_id resolution (UUID or name fallback)
-    const { data: allUsers } = await supabase.from('users').select('id, name')
+    const { data: allUserRows } = await supabase.from('users').select('id, name, active')
+    const allUsers = (allUserRows ?? []).filter(u => u.active !== false)
+    const activeIds = new Set(allUsers.map(u => u.id))
 
     // Workspace timezone for due-date computation
     const { data: settingsRows } = await supabase.from('workspace_settings').select('timezone').limit(1)
@@ -124,7 +126,7 @@ export async function POST(req: NextRequest) {
       tasks: pipelineTemplates.map((t: { seq_id: number; label: string; assignee_id: string | null; track: string; dep_seq_ids: number[]; requires_approval: boolean; approver_id: string | null; due_days: number | null; note: string | null }) => ({
         seqId: t.seq_id,
         label: t.label,
-        assigneeId: t.assignee_id || episode.created_by,
+        assigneeId: t.assignee_id && activeIds.has(t.assignee_id) ? t.assignee_id : episode.created_by,
         track: t.track,
         depSeqIds: t.dep_seq_ids ?? [],
         requiresApproval: t.requires_approval || false,

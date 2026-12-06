@@ -137,7 +137,8 @@ export function NewEpisodeModal({ currentUser, onClose, onSuccess }: Props) {
       const [clientsRes, templatesRes, usersRes] = await Promise.all([
         supabase.from('clients').select('*').eq('active', true).order('label'),
         supabase.from('task_templates').select('*, assignee:users!assignee_id(*), approver:users!approver_id(*)').order('seq_id'),
-        supabase.from('users').select('*').order('name'),
+        // Only active members can be given new work.
+        supabase.from('users').select('*').neq('active', false).order('name'),
       ])
       const loaded = (clientsRes.data ?? []) as Client[]
       setClients(loaded)

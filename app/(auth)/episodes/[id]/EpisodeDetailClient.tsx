@@ -29,6 +29,8 @@ import { ClientRevisionFields } from '@/components/tasks/ClientRevisionFields'
 import { saveRevisionNote } from '@/lib/revisionNoteClient'
 import { BriefPreview } from '@/components/tasks/BriefPreview'
 import { RushBadge } from '@/components/ui/RushBadge'
+import { TaskStructureEditor } from '@/components/episodes/TaskStructureEditor'
+import { AddTaskForm } from '@/components/episodes/AddTaskForm'
 
 interface TaskComment { count: number; latest: string }
 
@@ -691,10 +693,23 @@ export function EpisodeDetailClient({ currentUser, episode, initialTasks, taskCo
                 onPendingAction={addPending}
                 onReassignToast={setToast}
                 onReplyToLatest={handleReplyToLatest}
+                allUsers={allUsers}
+                onTasksReplace={setTasks}
               />
             )
           })}
         </div>
+
+        {/* Admin/ops: add a task to this live project */}
+        {canReassign && !delivered && (
+          <AddTaskForm
+            episodeId={episode.id}
+            allTasks={tasks}
+            allUsers={allUsers}
+            onTasksReplace={setTasks}
+            onToast={setToast}
+          />
+        )}
       </div>
 
       {/* Comment panel */}
@@ -1077,9 +1092,11 @@ interface TrackPanelProps {
   onPendingAction: (label: string, revert: () => void, commit: (silent: boolean) => Promise<void>) => void
   onReassignToast: (msg: string) => void
   onReplyToLatest: (taskId: string) => void
+  allUsers: User[]
+  onTasksReplace: (tasks: Task[]) => void
 }
 
-function TrackPanel({ track, trackColor, tasks, allTasks, done, canEditDates, canReassign, liveTaskComments, hasUnread, activeTask, expandedTaskId, recentlyUnlocked, currentUser, episode, onTaskClick, onDateChange, onTaskUpdate, onPendingAction, onReassignToast, onReplyToLatest }: TrackPanelProps) {
+function TrackPanel({ track, trackColor, tasks, allTasks, done, canEditDates, canReassign, liveTaskComments, hasUnread, activeTask, expandedTaskId, recentlyUnlocked, currentUser, episode, onTaskClick, onDateChange, onTaskUpdate, onPendingAction, onReassignToast, onReplyToLatest, allUsers, onTasksReplace }: TrackPanelProps) {
   return (
     <div className="bg-[#1e1e1e] rounded-xl overflow-hidden" style={{ border: '1px solid rgba(255,255,255,0.1)', boxShadow: '0 4px 20px rgba(0,0,0,0.3)' }}>
       {/* Header */}
@@ -1111,6 +1128,8 @@ function TrackPanel({ track, trackColor, tasks, allTasks, done, canEditDates, ca
             canReassign={canReassign}
             onReassignToast={onReassignToast}
             onReplyToLatest={onReplyToLatest}
+            allUsers={allUsers}
+            onTasksReplace={onTasksReplace}
           /></ResizeMotion>
         ))}
       </div>
@@ -1138,9 +1157,11 @@ interface TrackTaskCardProps {
   onPendingAction: (label: string, revert: () => void, commit: (silent: boolean) => Promise<void>) => void
   onReassignToast: (msg: string) => void
   onReplyToLatest: (taskId: string) => void
+  allUsers: User[]
+  onTasksReplace: (tasks: Task[]) => void
 }
 
-function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnlocked, canEditDates, canReassign, taskComment, hasUnread, currentUser, episode, onDateChange, onClick, onTaskUpdate, onPendingAction, onReassignToast, onReplyToLatest }: TrackTaskCardProps) {
+function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnlocked, canEditDates, canReassign, taskComment, hasUnread, currentUser, episode, onDateChange, onClick, onTaskUpdate, onPendingAction, onReassignToast, onReplyToLatest, allUsers, onTasksReplace }: TrackTaskCardProps) {
   const supabase = createClient()
   const isLocked = task.status === 'locked'
   const overdue = isOverdue(task.due_date, task.status)
@@ -1443,6 +1464,16 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
     setActionError(null)
 
     const commit = async (silent: boolean) => {
+      const { data, error } = await withSaveMotion(supabase.from('tasks').update({ status: 'approved' }).eq('id', capturedTask.id).select('*').single())
+      if (error || !data) {
+        // Put the card back and say so, instead of showing an approval
+        // that never saved (and never send the hand-off note).
+        console.error('[Task] approve failed:', error)
+        onTaskUpdate(capturedTask)
+        onReassignToast(`Couldn't approve "${capturedTask.label}". Please try again.`)
+        return
+      }
+
       if (!silent && capturedNote.trim() && capturedNextUser) {
         const body = `→ ${capturedNextUser.user.name}: ${capturedNote.trim()}`
         const { data: comment } = await supabase
@@ -1457,7 +1488,6 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
         }
       }
 
-      const { data } = await withSaveMotion(supabase.from('tasks').update({ status: 'approved' }).eq('id', capturedTask.id).select('*').single())
       if (data) {
         onTaskUpdate(data as unknown as Task)
         markTaskNotificationsRead(supabase, currentUser.id, capturedTask.id).catch(() => {})
@@ -2063,6 +2093,16 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
                 compact
               />
             </div>
+          )}
+          {canReassign && !episode.archived && (
+            <TaskStructureEditor
+              key={`${task.id}:${(task.dep_task_ids ?? []).join(',')}:${task.requires_approval ? task.approver_id : ''}`}
+              task={task}
+              allTasks={allTasks}
+              allUsers={allUsers}
+              onTasksReplace={onTasksReplace}
+              onToast={onReassignToast}
+            />
           )}
         </div>
       )}

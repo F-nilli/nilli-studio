@@ -57,6 +57,33 @@ export function usePendingActions() {
     entry.commit(true).catch(console.error)
   }
 
+  // Closing or reloading the tab doesn't unmount React, so pending actions
+  // would silently never be written. While any are pending, the browser
+  // asks before leaving; if the user leaves anyway, commit them right away
+  // (best effort: the request may not finish before the page is gone).
+  useEffect(() => {
+    if (visible.length === 0) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (entriesRef.current.size === 0) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    const onPageHide = () => {
+      const entries = Array.from(entriesRef.current.values())
+      entriesRef.current.clear()
+      for (const entry of entries) {
+        clearTimeout(entry.timer)
+        entry.commit(false).catch(console.error)
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('pagehide', onPageHide)
+    }
+  }, [visible.length])
+
   // Auto-commit all pending on unmount (page navigation). Falls back to
   // non-silent commit so the user's action isn't lost if they navigate away.
   useEffect(() => {
