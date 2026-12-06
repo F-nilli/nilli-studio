@@ -37,7 +37,7 @@ Three clients in `lib/supabase/` — use the right one:
 
 ## Data Model
 
-Core tables: `users`, `episodes`, `tasks`, `comments`, `notifications`, `api_keys`, `clients`, `task_templates`, `workspace_settings`, `task_history`, `pipeline_triggers`, `episode_images`, `comment_reactions`, `comment_reads`, `activity_log`, `message_notifications`, `push_subscriptions`, `user_quotas`
+Core tables: `users`, `episodes`, `tasks`, `comments`, `notifications`, `api_keys`, `clients`, `task_templates`, `workspace_settings`, `task_history`, `pipeline_triggers`, `episode_images`, `comment_reactions`, `comment_reads`, `activity_log`, `message_notifications`, `push_subscriptions`, `user_quotas` (unused since Dec 2026; output quotas were removed)
 
 - Episodes carry `client_key`/`client_label` snapshots from the `clients` table (not FKs)
 - Tasks have `dep_task_ids: uuid[]` — ids of other rows in `tasks` on the same episode. `template_task_id` is the seq number within the pipeline template; `due_days` carries the template's days-before-release offset
