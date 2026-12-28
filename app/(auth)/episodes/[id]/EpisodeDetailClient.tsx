@@ -1,7 +1,9 @@
 'use client'
 
 import { ResizeMotion } from '@/components/motion/WorkflowMotion'
-import { completionStatus } from '@/lib/taskCompletion'
+import { completionStatus, completionLabel, finishesWithoutReview } from '@/lib/taskCompletion'
+import { notifyAutoApproved } from '@/lib/autoApprove'
+import { AutoApproveCheckbox, AutoApproveRevisionToggle, AutoApproveChip } from '@/components/tasks/AutoApproveToggle'
 import { withSaveMotion } from '@/lib/saveMotion'
 
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
@@ -1176,6 +1178,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
   const [sendBackOpen, setSendBackOpen] = useState(false)
   const [sendBackDate, setSendBackDate] = useState('')
   const [sendBackReason, setSendBackReason] = useState('')
+  const [sendBackAutoApprove, setSendBackAutoApprove] = useState(false)
   const isAssignee = task.assignee_id === currentUser.id
   const isApprover = task.requires_approval &&
     (currentUser.id === task.approver_id || currentUser.role === 'admin')
@@ -1248,8 +1251,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
   }
 
   const actionLabel =
-    task.status === 'in_progress' ? (task.approver_id ? 'Submit for Review' : 'Mark Complete') :
-    task.status === 'revision' ? (completionStatus(task) === 'done' ? 'Mark Complete' : 'Resubmit') :
+    task.status === 'in_progress' || task.status === 'revision' ? completionLabel(task) :
     ''
 
   const [actionError, setActionError] = useState<string | null>(null)
@@ -1292,7 +1294,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
             const { data } = await supabase.from('users').select('*').eq('id', task.approver_id).single()
             if (data) setNextUserForNote({ user: data as User, taskId: task.id })
           }
-        } else if (resolvedStatus === 'done') {
+        } else if (finishesWithoutReview(resolvedStatus)) {
           const { data: allTasks } = await supabase
             .from('tasks').select('id, status, dep_task_ids, assignee_id').eq('episode_id', task.episode_id)
           if (!allTasks) return
@@ -1379,7 +1381,9 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
 
     const label = resolvedStatus === 'in_review'
       ? `Submitted "${capturedTask.label}" for review`
-      : `Marked "${capturedTask.label}" done`
+      : resolvedStatus === 'approved'
+        ? `Completed "${capturedTask.label}" (approved automatically)`
+        : `Marked "${capturedTask.label}" done`
 
     const commit = async (silent: boolean) => {
       // Save FIRST. Until this succeeds: no comment, no notifications, no
@@ -1429,12 +1433,13 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
         }).catch(err => console.error('[Slack]', err))
       }
 
-      if (!silent && resolvedStatus === 'done') {
+      if (!silent && finishesWithoutReview(resolvedStatus)) {
         fetch('/api/slack/notify', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'done', episodeId: capturedTask.episode_id, taskLabel: capturedTask.label, assigneeName: currentUser.name }),
         }).catch(err => console.error('[Slack]', err))
       }
+      if (!silent && resolvedStatus === 'approved') notifyAutoApproved(supabase, capturedTask, currentUser)
 
       onTaskUpdate(data as unknown as Task)
       markTaskNotificationsRead(supabase, currentUser.id, capturedTask.id).catch(() => {})
@@ -1442,7 +1447,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
       // Pass silent through so any auto-archive triggered by this status
       // change also stays silent.
       checkAndUnlockDependencies(capturedTask.episode_id, silent).catch(console.error)
-      if (resolvedStatus === 'done') {
+      if (finishesWithoutReview(resolvedStatus)) {
         fetch('/api/episodes/check-triggers', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ taskId: capturedTask.id, episodeId: capturedTask.episode_id }),
@@ -1539,18 +1544,20 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
     const capturedTask = task
     const capturedDate = sendBackDate
     const capturedReason = sendBackReason
+    const capturedAutoApprove = sendBackAutoApprove
     const dueDateIso = fromDatetimeLocal(capturedDate)
 
-    onTaskUpdate({ ...capturedTask, status: 'revision', due_date: dueDateIso } as Task)
+    onTaskUpdate({ ...capturedTask, status: 'revision', due_date: dueDateIso, auto_approve_next: capturedAutoApprove } as Task)
     setActionError(null)
     setSendBackOpen(false)
     setSendBackDate('')
     setSendBackReason('')
+    setSendBackAutoApprove(false)
 
     const commit = async (silent: boolean) => {
       const { data } = await withSaveMotion(supabase
         .from('tasks')
-        .update({ status: 'revision', due_date: dueDateIso })
+        .update({ status: 'revision', due_date: dueDateIso, auto_approve_next: capturedAutoApprove })
         .eq('id', capturedTask.id)
         .select('*')
         .single())
@@ -1575,9 +1582,10 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
         if (!silent) {
           const { data: assignee } = await supabase.from('users').select('*').eq('id', capturedTask.assignee_id).single()
           if (assignee) {
-            const noteBody = capturedReason
+            const noteBody = (capturedReason
               ? `"${capturedTask.label}" was sent back: ${capturedReason}`
-              : `"${capturedTask.label}" was sent back for revision by ${currentUser.name}`
+              : `"${capturedTask.label}" was sent back for revision by ${currentUser.name}`)
+              + (capturedAutoApprove ? ' (no second review: it will be approved when you mark it complete)' : '')
             await sendNotification(supabase, {
               userId: assignee.id,
               type: 'task_revision',
@@ -1683,6 +1691,7 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
           }
 
           {!isLocked && <VersionBadge version={task.submission_count} />}
+          {completionStatus(task) === 'approved' && <AutoApproveChip />}
           {editingLabel ? (
             <div className="flex items-center gap-1 flex-1 min-w-0" onClick={e => e.stopPropagation()}>
               <input
@@ -1902,9 +1911,10 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
               className="w-full mt-1 px-2 py-1.5 bg-[#141414] border border-[#2e2e2e] rounded text-xs text-white placeholder-[#444] resize-none focus:outline-none focus:ring-1 focus:ring-[#ff3c00] leading-relaxed"
             />
           </div>
+          <AutoApproveCheckbox task={task} checked={sendBackAutoApprove} onChange={setSendBackAutoApprove} disabled={actionLoading} />
           <div className="flex items-center gap-3 pt-0.5">
             <button
-              onClick={() => { setSendBackOpen(false); setSendBackDate(''); setSendBackReason('') }}
+              onClick={() => { setSendBackOpen(false); setSendBackDate(''); setSendBackReason(''); setSendBackAutoApprove(false) }}
               className="text-xs text-[#555] hover:text-[#888] transition-colors"
             >
               Cancel
@@ -2093,6 +2103,11 @@ function TrackTaskCard({ task, allTasks, isSelected, isExpanded, isRecentlyUnloc
                 compact
               />
             </div>
+          )}
+          {/* Approver: review the next version or approve it on completion */}
+          {task.status === 'revision' && task.approver_id && !task.client_revision_parent_id && !episode.archived &&
+            (currentUser.id === task.approver_id || currentUser.role === 'admin' || currentUser.role === 'ops_manager') && (
+            <AutoApproveRevisionToggle task={task} onSaved={onTaskUpdate} />
           )}
           {canReassign && !episode.archived && (
             <TaskStructureEditor

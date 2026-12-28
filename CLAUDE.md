@@ -71,6 +71,10 @@ clear the bypass marker and retain normal approver routing. Apply
 `supabase/migration_client_revision_rounds.sql` before deploying this code.
 Existing stuck tasks are not automatically reclassified.
 
+## Skipping review of a revision
+
+When sending a task back (or later, while it is in revision), the approver can tick "Approve vN automatically": `tasks.auto_approve_next`. The assignee's "Mark Complete" then moves it `revision → approved` directly (`completionStatus` in `lib/taskCompletion.ts`; approver gets an FYI via `lib/autoApprove.ts`). The guard lets only the approver (or admin/ops) set it, and only into/within revision; `zz_clear_auto_approve_next` clears it whenever the task leaves revision, so it covers one version. Apply `supabase/migration_auto_approve_next.sql` before deploying.
+
 ## Live project structure
 
 Admins/ops change a live project's tasks from the project page (Add task form, and "Project structure" in each task's expand panel: waits on, approver, remove). All writes go through the service-role `/api/tasks/structure` route (role check, cycle check, detaches removed tasks from dependents, then `unlockReadyTasks`). Deactivated members never get new work: create/spawn routes fall back to the creator and drop inactive approvers; the deactivate dialog hands over queued and active tasks, approvals and template steps, and aborts if any handover write fails.
