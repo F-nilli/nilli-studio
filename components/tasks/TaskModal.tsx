@@ -1,6 +1,8 @@
 'use client'
 
-import { completionStatus } from '@/lib/taskCompletion'
+import { completionStatus, completionLabel, finishesWithoutReview } from '@/lib/taskCompletion'
+import { notifyAutoApproved } from '@/lib/autoApprove'
+import { AutoApproveCheckbox, AutoApproveRevisionToggle, AutoApproveChip } from './AutoApproveToggle'
 import { withSaveMotion } from '@/lib/saveMotion'
 
 import { useState, useEffect } from 'react'
@@ -54,6 +56,7 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
   const [noteText, setNoteText] = useState('')         // note for approve / submit action
   const [sendBackDate, setSendBackDate] = useState('')
   const [sendBackNote, setSendBackNote] = useState('') // note for send back action (→ assignee)
+  const [autoApproveNext, setAutoApproveNext] = useState(false) // skip review of the next version
   // downstream task assignee for approve action
   const [nextUserForNote, setNextUserForNote] = useState<{ user: User; taskId: string } | null>(null)
   // dependencies for locked tasks
@@ -86,6 +89,10 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
   const nextStatus = NEXT_STATUS[task.status]
   const canAction = isAssignee && nextStatus !== undefined
   const canReview = isReviewer && task.status === 'in_review'
+  // The approver (or admin/ops) can change their mind while it's in revision.
+  const canToggleAutoApprove =
+    task.status === 'revision' && Boolean(task.approver_id) && !task.client_revision_parent_id &&
+    (currentUser.id === task.approver_id || currentUser.role === 'admin' || currentUser.role === 'ops_manager')
   // Client Action tasks get the same two-button treatment as the episode
   // page card: "Client Requested Changes" / "Client Approved".
   const isClientAction = task.track === 'Client Action'
@@ -109,8 +116,8 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
             const { data } = await supabase.from('users').select('*').eq('id', task.approver_id).single()
             if (data) setNextUserForNote({ user: data as User, taskId: task.id })
           }
-        } else if (resolvedStatus === 'done') {
-          // No approver — note goes to downstream unlocking task's assignee
+        } else if (finishesWithoutReview(resolvedStatus)) {
+          // No review step — note goes to downstream unlocking task's assignee
           const { data: allTasks } = await supabase
             .from('tasks').select('id, status, dep_task_ids, assignee_id').eq('episode_id', task.episode_id)
           if (!allTasks) return
@@ -261,6 +268,7 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
     const actionLabel =
       resolvedStatus === 'in_review' ? `Submitted "${task.label}" for review`
       : resolvedStatus === 'done' ? `Marked "${task.label}" as done`
+      : resolvedStatus === 'approved' ? `Completed "${task.label}" (approved automatically)`
       : `Updated "${task.label}"`
 
     onUpdate({ ...task, status: resolvedStatus } as unknown as Task)
@@ -295,9 +303,10 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
         sendNotification(supabase, { userId: task.approver_id, type: 'task_submitted_review', title: 'Task submitted for review', body: `${currentUser.name} submitted "${task.label}"${versionTag} for review`, taskId: task.id, episodeId: task.episode_id }).catch(() => {})
         fetch('/api/slack/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'review_submitted', episodeId: task.episode_id, taskLabel: task.label, assigneeName: currentUser.name, version: nextVersion }) }).catch(() => {})
       }
-      if (!silent && resolvedStatus === 'done') {
+      if (!silent && finishesWithoutReview(resolvedStatus)) {
         fetch('/api/slack/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'done', episodeId: task.episode_id, taskLabel: task.label, assigneeName: currentUser.name }) }).catch(() => {})
       }
+      if (!silent && resolvedStatus === 'approved') notifyAutoApproved(supabase, task, currentUser)
 
       await checkAndUnlockDependencies(task.episode_id, silent)
       if (resolvedStatus === 'approved' || resolvedStatus === 'done') {
@@ -424,8 +433,9 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
     const dueDateIso = fromDatetimeLocal(sendBackDate)
     const originalTask = task
     const capturedSendBackNote = sendBackNote
+    const capturedAutoApprove = autoApproveNext
 
-    onUpdate({ ...task, status: 'revision', due_date: dueDateIso } as unknown as Task)
+    onUpdate({ ...task, status: 'revision', due_date: dueDateIso, auto_approve_next: capturedAutoApprove } as unknown as Task)
     onClose()
 
     const commit = async (silent: boolean) => {
@@ -436,7 +446,7 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
         if (comment) fetch('/api/notifications/comment', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commentId: comment.id, authorId: currentUser.id, taskId: task.id, episodeId: task.episode_id, body, assigneeId: task.assignee_id }) }).catch(() => {})
       }
 
-      const { data, error } = await withSaveMotion(supabase.from('tasks').update({ status: 'revision', due_date: dueDateIso }).eq('id', task.id).select('*').single())
+      const { data, error } = await withSaveMotion(supabase.from('tasks').update({ status: 'revision', due_date: dueDateIso, auto_approve_next: capturedAutoApprove }).eq('id', task.id).select('*').single())
       if (error || !data) { console.error('[Task] revision failed:', error); onUpdate(originalTask); return }
 
       // Keep the reason on the task (stacked on the brief), even when silent:
@@ -451,7 +461,7 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
       if (!silent) {
         const { data: assignee } = await supabase.from('users').select('*').eq('id', task.assignee_id).single()
         if (assignee) {
-          sendNotification(supabase, { userId: assignee.id, type: 'task_revision', title: 'Task sent back for revision', body: `"${task.label}" was sent back for revision by ${currentUser.name}`, taskId: task.id, episodeId: task.episode_id }).catch(() => {})
+          sendNotification(supabase, { userId: assignee.id, type: 'task_revision', title: 'Task sent back for revision', body: `"${task.label}" was sent back for revision by ${currentUser.name}${capturedAutoApprove ? '. No second review: it will be approved when you mark it complete.' : ''}`, taskId: task.id, episodeId: task.episode_id }).catch(() => {})
           fetch('/api/slack/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'revision', episodeId: task.episode_id, taskLabel: task.label, assigneeName: assignee.name }) }).catch(() => {})
         }
       }
@@ -611,6 +621,16 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
           {/* Footer */}
           <div className="border-t p-4 space-y-3" style={{ borderColor: 'rgba(255,255,255,0.08)' }}>
 
+            {/* Approver: review the next version or not (while in revision) */}
+            {canToggleAutoApprove && !isAssignee && (
+              <AutoApproveRevisionToggle task={task} onSaved={onUpdate} />
+            )}
+            {canAction && task.status === 'revision' && completionStatus(task) === 'approved' && (
+              <p className="flex items-center gap-2 text-[12px] text-[#888]">
+                <AutoApproveChip /> Marking it complete approves it.
+              </p>
+            )}
+
             {/* Assignee action: single note for approver */}
             {canAction && nextUserForNote && (
               <NoteField
@@ -625,9 +645,8 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
                 onClick={() => updateStatus(nextStatus!)}
                 className="btn-primary w-full py-2.5 px-4 cursor-pointer text-white font-semibold rounded-lg text-base"
               >
-                {task.status === 'in_progress'
-                  ? (task.approver_id ? 'Submit for Review' : 'Mark Complete')
-                  : task.status === 'revision' ? (completionStatus(task) === 'done' ? 'Mark Complete' : 'Resubmit for Review')
+                {task.status === 'in_progress' || task.status === 'revision'
+                  ? completionLabel(task, true)
                   : `Mark as ${STATUS_LABELS[nextStatus!]}`}
               </button>
             )}
@@ -753,6 +772,10 @@ export function TaskModal({ task, currentUser, onClose, onUpdate, episode, onPen
                   />
                 ) : <div />}
               </div>
+            )}
+
+            {canReview && (
+              <AutoApproveCheckbox task={task} checked={autoApproveNext} onChange={setAutoApproveNext} />
             )}
 
             {canReview && (

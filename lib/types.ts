@@ -100,6 +100,8 @@ export interface Task {
   quantity: number
   dep_task_ids: string[]
   client_revision_parent_id?: string | null
+  // Approver chose to skip review of the next version (one version only).
+  auto_approve_next?: boolean
   client_revision_task_ids?: string[]
   requires_approval: boolean
   approver_id: string | null

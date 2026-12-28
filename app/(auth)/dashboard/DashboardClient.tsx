@@ -1,6 +1,8 @@
 'use client'
 
-import { completionStatus } from '@/lib/taskCompletion'
+import { completionStatus, completionLabel, finishesWithoutReview } from '@/lib/taskCompletion'
+import { notifyAutoApproved } from '@/lib/autoApprove'
+import { AutoApproveChip } from '@/components/tasks/AutoApproveToggle'
 import { withSaveMotion } from '@/lib/saveMotion'
 import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
@@ -1178,9 +1180,8 @@ function ReviewTaskCard({ task, onClick, showAssignee = false }: {
 }
 
 function getActionLabel(task: Task): string {
-  if (task.status === 'in_progress') return completionStatus(task) === 'in_review' ? 'Submit for Review' : 'Mark Complete'
+  if (task.status === 'in_progress' || task.status === 'revision') return completionLabel(task)
   if (task.status === 'in_review') return 'Review'
-  if (task.status === 'revision') return completionStatus(task) === 'done' ? 'Mark Complete' : 'Resubmit'
   return ''
 }
 
@@ -1231,7 +1232,7 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
           const { data } = await supabase.from('users').select('*').eq('id', task.approver_id).single()
           if (data) setNextUserForNote({ user: data as User, taskId: task.id })
         }
-      } else if (nextStatus === 'done') {
+      } else if (finishesWithoutReview(nextStatus)) {
         // Find downstream locked task that will be unlocked
         const { data: allTasks } = await supabase
           .from('tasks').select('id, status, dep_task_ids, assignee_id').eq('episode_id', task.episode_id)
@@ -1378,6 +1379,7 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
     const capturedNextUser = nextUserForNote
     const actionLabel =
       nextStatus === 'in_review' ? `Submitted "${task.label}" for review`
+      : nextStatus === 'approved' ? `Completed "${task.label}" (approved automatically)`
       : `Marked "${task.label}" as done`
 
     onUpdate({ ...task, status: nextStatus } as unknown as Task)
@@ -1406,7 +1408,7 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
         body: JSON.stringify({ episodeId: task.episode_id, silent }),
       }).catch(() => {})
 
-      if (nextStatus === 'done') {
+      if (finishesWithoutReview(nextStatus)) {
         fetch('/api/episodes/check-triggers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: task.id, episodeId: task.episode_id }) }).catch(() => {})
       }
       if (!silent && nextStatus === 'in_review' && task.requires_approval && task.approver_id && task.approver_id !== currentUser.id) {
@@ -1415,9 +1417,10 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
         sendNotification(supabase, { userId: task.approver_id, type: 'task_submitted_review', title: 'Task submitted for review', body: `${currentUser.name} submitted "${task.label}"${versionTag} for review`, taskId: task.id, episodeId: task.episode_id }).catch(() => {})
         fetch('/api/slack/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'review_submitted', episodeId: task.episode_id, taskLabel: task.label, assigneeName: currentUser.name, version: nextVersion }) }).catch(() => {})
       }
-      if (!silent && nextStatus === 'done') {
+      if (!silent && finishesWithoutReview(nextStatus)) {
         fetch('/api/slack/notify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'done', episodeId: task.episode_id, taskLabel: task.label, assigneeName: currentUser.name }) }).catch(() => {})
       }
+      if (!silent && nextStatus === 'approved') notifyAutoApproved(supabase, task, currentUser)
     }
 
     if (onPendingAction) {
@@ -1466,6 +1469,7 @@ function TaskCard({ task, currentUser, onClick, onUpdate, onReassignToast, onPen
         </div>
         <div className="flex flex-col items-end gap-2 shrink-0 max-w-[42%]">
           <div className="flex items-center gap-1.5">
+            {completionStatus(task) === 'approved' && <AutoApproveChip />}
             <VersionBadge version={task.submission_count} />
             <StatusBadge status={task.status} />
           </div>
